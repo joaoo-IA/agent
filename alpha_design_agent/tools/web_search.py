@@ -1,0 +1,121 @@
+"""Ferramenta de pesquisa web independente da API Gemini (via DuckDuckGo/ddgs)."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+from ddgs import DDGS
+
+logger = logging.getLogger("alpha_design_agent.web_search")
+
+MAX_SEARCH_CALLS_PER_SESSION = 6
+_search_call_count = 0
+_search_cache: dict[str, dict[str, Any]] = {}
+
+
+def reset_search_state() -> None:
+    """Reseta contador e cache de pesquisa (util em testes)."""
+    global _search_call_count
+    _search_call_count = 0
+    _search_cache.clear()
+
+
+def _normalize_url(url: str) -> str:
+    """Normaliza URLs relativas retornadas ocasionalmente por buscadores."""
+    if url.startswith("//"):
+        return f"https:{url}"
+    if url.startswith("/"):
+        return f"https://duckduckgo.com{url}"
+    return url
+
+
+def _validate_url(url: str, timeout: float = 4.0) -> bool:
+    """Verifica rapidamente se a URL responde (HTTP < 400)."""
+    if not url or not url.startswith(("http://", "https://")):
+        return False
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            resp = client.head(url)
+            if resp.status_code == 405:
+                resp = client.get(url)
+            return resp.status_code < 400
+    except Exception:
+        return False
+
+
+def search_web_references(
+    query: str,
+    max_results: int = 5,
+    validate_urls: bool = True,
+) -> dict[str, Any]:
+    """Pesquisa referencias reais na internet (UI/UX, sites, docs, concorrentes).
+
+    Args:
+        query: Termo de busca objetivo.
+        max_results: Quantidade maxima de resultados (1 a 10).
+        validate_urls: Se True, valida se os links respondem antes de retornar.
+    """
+    clean_query = query.strip()
+    if not clean_query:
+        return {"status": "error", "message": "A consulta de pesquisa nao pode ser vazia."}
+
+    cache_key = f"{clean_query.lower()}::{max_results}::{validate_urls}"
+    if cache_key in _search_cache:
+        cached = dict(_search_cache[cache_key])
+        cached["cached"] = True
+        return cached
+
+    global _search_call_count
+    _search_call_count += 1
+    if _search_call_count > MAX_SEARCH_CALLS_PER_SESSION:
+        return {
+            "status": "error",
+            "message": f"Limite de {MAX_SEARCH_CALLS_PER_SESSION} pesquisas por sessao atingido.",
+            "results": [],
+        }
+
+    limit = max(1, min(int(max_results), 10))
+    try:
+        raw_results = list(DDGS().text(clean_query, max_results=limit * 2))
+    except Exception as exc:
+        logger.warning("Erro na pesquisa web para '%s': %s", clean_query, exc)
+        return {
+            "status": "error",
+            "message": f"Falha ao consultar mecanismo de busca: {exc}",
+            "results": [],
+        }
+
+    formatted: list[dict[str, Any]] = []
+    seen_domains: set[str] = set()
+    for item in raw_results:
+        url = _normalize_url(str(item.get("href", "")).strip())
+        domain = urlparse(url).netloc.lower().removeprefix("www.")
+        if domain and domain in seen_domains:
+            continue
+        if domain:
+            seen_domains.add(domain)
+
+        is_valid = _validate_url(url) if validate_urls else None
+        formatted.append(
+            {
+                "title": str(item.get("title", "")).strip(),
+                "url": url,
+                "snippet": str(item.get("body", "")).strip(),
+                "source": "duckduckgo",
+                "url_valid": is_valid,
+            }
+        )
+        if len(formatted) >= limit:
+            break
+
+    result = {
+        "status": "success",
+        "query": clean_query,
+        "count": len(formatted),
+        "results": formatted,
+    }
+    _search_cache[cache_key] = result
+    return result
