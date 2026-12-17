@@ -1,6 +1,13 @@
 """Ferramentas do Alpha Design Agent."""
 
 from .browser_playwright import inspect_page_with_playwright, reset_browser_limits
+from .project_access import (
+    inspect_project_stack,
+    list_project_structure,
+    read_project_file,
+    reset_project_access_limits,
+    search_project_code,
+)
 from .vision_analysis import (
     analyze_screenshot,
     inject_pending_images_callback,
@@ -12,8 +19,13 @@ __all__ = [
     "analyze_screenshot",
     "inject_pending_images_callback",
     "inspect_page_with_playwright",
+    "inspect_project_stack",
+    "list_project_structure",
+    "read_project_file",
     "reset_browser_limits",
+    "reset_project_access_limits",
     "reset_search_state",
     "reset_vision_limits",
+    "search_project_code",
     "search_web_references",
 ]

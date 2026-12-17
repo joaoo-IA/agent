@@ -14,9 +14,11 @@ designeragente/
 │   └── tools/
 │       ├── __init__.py
 │       ├── web_search.py           # Pesquisa web gratuita (ddgs + validação URL)
-│       └── browser_playwright.py   # Navegação, métricas de layout e screenshots
+│       ├── browser_playwright.py   # Navegação, métricas de layout e screenshots
+│       └── project_access.py       # Acesso seguro (somente leitura) a projetos frontend
 ├── tests/
-│   └── test_agent.py               # Testes simulados (offline) e reais (integration)
+│   ├── test_agent.py               # Testes simulados (offline) e reais (integration)
+│   └── test_project_access.py      # Testes de segurança e acesso a projetos frontend
 ├── .env.example                    # Modelo de variáveis de ambiente
 ├── .gitignore                      # Protege .env, .venv, artifacts e caches
 ├── pyproject.toml                  # Configuração pytest
@@ -48,6 +50,7 @@ designeragente/
 - **Recuperação automática:** Retry com backoff exponencial + jitter (até 3 tentativas por modelo), timeout por chamada (45s), tratamento específico de erros `429`, `500` e `503`, e limite de segurança por sessão.
 - **Pesquisa Web (`search_web_references`):** Usa `ddgs` (DuckDuckGo), 100% gratuito, sem chave de API e sem cartão de crédito, com validação rápida de links.
 - **Playwright (`inspect_page_with_playwright`):** Abre URLs reais ou locais (`localhost`), simula `desktop` (1440x900) e `mobile` (390x844), detecta overflow horizontal, captura screenshots em `artifacts/screenshots/` e isola texto externo como dado não confiável.
+- **Acesso Seguro a Projetos Frontend (`project_access.py`):** Ferramentas somente leitura (`list_project_structure`, `read_project_file`, `search_project_code`, `inspect_project_stack`) confinadas a `ALPHA_WORKSPACE_ROOT`, com bloqueio de traversal (`..`), symlinks, junctions do Windows, arquivos confidenciais (`.env`, credenciais, `.git`, `node_modules`, ambientes virtuais) e limites de tamanho, resultados e chamadas por sessão.
 
 ## Testes
 
