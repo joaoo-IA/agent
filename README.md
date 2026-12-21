@@ -15,10 +15,14 @@ designeragente/
 │       ├── __init__.py
 │       ├── web_search.py           # Pesquisa web gratuita (ddgs + validação URL)
 │       ├── browser_playwright.py   # Navegação, métricas de layout e screenshots
-│       └── project_access.py       # Acesso seguro (somente leitura) a projetos frontend
+│       ├── project_access.py       # Acesso seguro (somente leitura) a projetos frontend
+│       ├── project_write.py        # Edição controlada, diff, autocorreção (<=2) e rollback
+│       └── preview_server.py       # Servidor HTTP local seguro (127.0.0.1:8100-8199)
+├── demo_frontend/                  # Projeto frontend descartável para demonstração integrada
 ├── tests/
 │   ├── test_agent.py               # Testes simulados (offline) e reais (integration)
-│   └── test_project_access.py      # Testes de segurança e acesso a projetos frontend
+│   ├── test_project_access.py      # Testes de segurança e acesso a projetos frontend
+│   └── test_controlled_dev.py      # Testes de edição controlada, rollback e preview local
 ├── .env.example                    # Modelo de variáveis de ambiente
 ├── .gitignore                      # Protege .env, .venv, artifacts e caches
 ├── pyproject.toml                  # Configuração pytest

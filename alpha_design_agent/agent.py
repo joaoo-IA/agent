@@ -15,9 +15,13 @@ from .tools import (
     load_knowledge,
     load_skill,
     read_project_file,
+    rollback_frontend_changes,
     search_project_code,
     search_web_references,
+    start_local_preview,
+    stop_local_preview,
     verify_visual_evidence_callback,
+    write_frontend_file,
 )
 
 DESIGN_CHECKLISTS: dict[str, list[str]] = {
@@ -103,7 +107,12 @@ root_agent = Agent(
         "(visual, usabilidade, responsividade, acessibilidade, estados, consistencia). "
         "Para auditorias completas ou estrategicas, carregue 'auditoria-frontend' via 'load_skill'.\n"
         "5. Para analisar codigo autorizado (somente leitura), use 'list_project_structure', "
-        "'inspect_project_stack', 'search_project_code' e 'read_project_file'.\n\n"
+        "'inspect_project_stack', 'search_project_code' e 'read_project_file'.\n"
+        "6. Para implementar/preview controlado em ALPHA_WRITE_ROOT (quando autorizado), "
+        "capture baseline antes, edite via 'write_frontend_file', valide com "
+        "'start_local_preview' + Playwright/analyze_screenshot (comparando antes/depois), "
+        "limite autocorrecoes a 2 tentativas, use 'rollback_frontend_changes' se "
+        "insatisfatorio e encerre com 'stop_local_preview'.\n\n"
         "METODOLOGIA DE ANALISE E REVISAO CRITICA:\n"
         "6. Inteligencia visual e tecnica: avalie composicao, equilibrio, hierarquia, "
         "tipografia, ritmo visual, proporcoes e identidade da marca em conjunto com "
@@ -134,5 +143,9 @@ root_agent = Agent(
         read_project_file,
         search_project_code,
         inspect_project_stack,
+        write_frontend_file,
+        rollback_frontend_changes,
+        start_local_preview,
+        stop_local_preview,
     ],
 )

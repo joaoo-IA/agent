@@ -50,7 +50,7 @@ def test_root_agent_configuration() -> None:
     assert root_agent.name == "alpha_design_agent"
     assert isinstance(root_agent.model, ResilientGeminiLlm)
     assert root_agent.before_model_callback is not None
-    assert len(root_agent.tools) == 10
+    assert len(root_agent.tools) == 14
 
 
 def test_uiux_checklist_tool() -> None:
