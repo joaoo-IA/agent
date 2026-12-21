@@ -1,0 +1,209 @@
+"""Carregador sob demanda de skills especializadas para o Alpha Design Agent."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Optional
+
+from google.adk.agents.callback_context import CallbackContext
+from google.adk.models.llm_request import LlmRequest
+from google.adk.models.llm_response import LlmResponse
+from google.adk.tools.tool_context import ToolContext
+from google.genai import types as genai_types
+
+SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
+ALLOWED_SKILLS = {"auditoria-frontend"}
+ALLOWED_KNOWLEDGE_TOPICS = {
+    "direcao-arte-composicao",
+    "ux-estrategica-interacao",
+    "engenharia-frontend",
+}
+LOADED_SKILLS_STATE_KEY = "loaded_skills"
+LOADED_KNOWLEDGE_STATE_KEY = "loaded_knowledge"
+MAX_KNOWLEDGE_PER_TASK = 2
+
+_FRONTEND_TOOLS = {
+    "inspect_page_with_playwright",
+    "analyze_screenshot",
+    "read_project_file",
+    "inspect_project_stack",
+    "get_uiux_audit_checklist",
+}
+_AUDIT_ACTIONS = ("auditoria", "audite", "analise", "avalie", "revisao", "revisão", "diagnostico", "diagnóstico")
+_FRONTEND_TARGETS = ("hero", "ui", "ux", "frontend", "componente", "layout", "pagina", "página", "interface", ".jsx", ".tsx", ".css", ".html")
+
+
+def load_skill(
+    skill_name: str,
+    include_examples: bool = False,
+    tool_context: Optional[ToolContext] = None,
+) -> dict[str, Any]:
+    """Carrega instrucoes especializadas de uma skill autorizada sob demanda.
+
+    Args:
+        skill_name: Nome da skill (ex.: 'auditoria-frontend').
+        include_examples: Se True, inclui exemplos de analises boas e ruins.
+        tool_context: Contexto opcional injetado pelo ADK para evitar duplicacao.
+    """
+    key = skill_name.strip().lower()
+    if key not in ALLOWED_SKILLS:
+        return {
+            "status": "error",
+            "message": f"Skill '{skill_name}' nao autorizada ou inexistente. Disponiveis: {', '.join(sorted(ALLOWED_SKILLS))}.",
+        }
+
+    if tool_context is not None and not include_examples:
+        inv_id = str(getattr(tool_context, "invocation_id", None) or "default")
+        record = tool_context.state.get(LOADED_SKILLS_STATE_KEY)
+        if (
+            isinstance(record, dict)
+            and record.get("invocation_id") == inv_id
+            and key in (record.get("skills") or [])
+        ):
+            return {
+                "status": "success",
+                "skill": key,
+                "already_active": True,
+                "message": "Skill ja ativa no contexto desta tarefa; siga as instrucoes ja injetadas.",
+            }
+
+    skill_path = (SKILLS_DIR / key / "SKILL.md").resolve()
+    if not skill_path.is_relative_to(SKILLS_DIR.resolve()) or not skill_path.is_file():
+        return {"status": "error", "message": f"Arquivo SKILL.md nao encontrado para '{key}'."}
+
+    result: dict[str, Any] = {
+        "status": "success",
+        "skill": key,
+        "instructions": skill_path.read_text(encoding="utf-8"),
+    }
+
+    if include_examples:
+        examples_path = (SKILLS_DIR / key / "exemplos.md").resolve()
+        if examples_path.is_relative_to(SKILLS_DIR.resolve()) and examples_path.is_file():
+            result["examples"] = examples_path.read_text(encoding="utf-8")
+
+    return result
+
+
+def _should_activate_auditoria_frontend(llm_request: LlmRequest) -> bool:
+    """Detecta auditoria frontend por uso de ferramentas frontend ou intencao combinada."""
+    user_texts: list[str] = []
+    for content in getattr(llm_request, "contents", []) or []:
+        for part in getattr(content, "parts", []) or []:
+            fc = getattr(part, "function_call", None)
+            fr = getattr(part, "function_response", None)
+            if fc and getattr(fc, "name", None) in _FRONTEND_TOOLS:
+                return True
+            if fr and getattr(fr, "name", None) in _FRONTEND_TOOLS:
+                return True
+            text = getattr(part, "text", None)
+            if text and getattr(content, "role", None) == "user":
+                user_texts.append(text.lower())
+
+    combined = "\n".join(user_texts)
+    has_action = any(a in combined for a in _AUDIT_ACTIONS)
+    has_target = any(t in combined for t in _FRONTEND_TARGETS)
+    return has_action and has_target
+
+
+def inject_skill_context_callback(
+    callback_context: CallbackContext, llm_request: LlmRequest
+) -> Optional[LlmResponse]:
+    """Injeta automaticamente a skill 'auditoria-frontend' uma unica vez por tarefa."""
+    inv_id = str(getattr(callback_context, "invocation_id", None) or "default")
+    record = callback_context.state.get(LOADED_SKILLS_STATE_KEY)
+    already_loaded = (
+        isinstance(record, dict)
+        and record.get("invocation_id") == inv_id
+        and "auditoria-frontend" in (record.get("skills") or [])
+    )
+    if already_loaded:
+        return None
+
+    if not _should_activate_auditoria_frontend(llm_request):
+        return None
+
+    skill_data = load_skill("auditoria-frontend", include_examples=False)
+    if skill_data.get("status") != "success":
+        return None
+
+    llm_request.contents.append(
+        genai_types.Content(
+            role="user",
+            parts=[
+                genai_types.Part(
+                    text=(
+                        "[SISTEMA - SKILL ATIVA: auditoria-frontend]\n"
+                        f"{skill_data['instructions']}"
+                    )
+                )
+            ],
+        )
+    )
+    callback_context.state[LOADED_SKILLS_STATE_KEY] = {
+        "invocation_id": inv_id,
+        "skills": ["auditoria-frontend"],
+    }
+    return None
+
+
+def load_knowledge(
+    topics: list[str],
+    tool_context: Optional[ToolContext] = None,
+) -> dict[str, Any]:
+    """Carrega modulos especializados de conhecimento sob demanda (max 2 por tarefa).
+
+    Args:
+        topics: Lista de topicos ('direcao-arte-composicao',
+            'ux-estrategica-interacao', 'engenharia-frontend').
+        tool_context: Contexto opcional do ADK para deduplicacao e limite por tarefa.
+    """
+    if not topics:
+        return {
+            "status": "error",
+            "message": f"Informe ao menos um topico. Disponiveis: {', '.join(sorted(ALLOWED_KNOWLEDGE_TOPICS))}.",
+        }
+
+    refs_dir = (SKILLS_DIR / "auditoria-frontend" / "refs").resolve()
+    inv_id = str(getattr(tool_context, "invocation_id", None) or "default") if tool_context else "default"
+    already_loaded: list[str] = []
+    if tool_context is not None:
+        rec = tool_context.state.get(LOADED_KNOWLEDGE_STATE_KEY)
+        if isinstance(rec, dict) and rec.get("invocation_id") == inv_id:
+            already_loaded = list(rec.get("topics") or [])
+
+    loaded_modules: dict[str, str] = {}
+    skipped_duplicates: list[str] = []
+
+    for raw in topics:
+        key = raw.strip().lower()
+        if key not in ALLOWED_KNOWLEDGE_TOPICS:
+            return {
+                "status": "error",
+                "message": f"Topico '{raw}' nao autorizado. Disponiveis: {', '.join(sorted(ALLOWED_KNOWLEDGE_TOPICS))}.",
+            }
+        if key in already_loaded or key in loaded_modules:
+            skipped_duplicates.append(key)
+            continue
+        if len(already_loaded) + len(loaded_modules) >= MAX_KNOWLEDGE_PER_TASK:
+            return {
+                "status": "error",
+                "message": f"Limite de {MAX_KNOWLEDGE_PER_TASK} modulos de conhecimento por tarefa atingido.",
+                "loaded_so_far": list(loaded_modules.keys()),
+            }
+        target = (refs_dir / f"{key}.md").resolve()
+        if not target.is_relative_to(refs_dir) or not target.is_file():
+            return {"status": "error", "message": f"Modulo '{key}' nao encontrado."}
+        loaded_modules[key] = target.read_text(encoding="utf-8")
+
+    if tool_context is not None and loaded_modules:
+        tool_context.state[LOADED_KNOWLEDGE_STATE_KEY] = {
+            "invocation_id": inv_id,
+            "topics": already_loaded + list(loaded_modules.keys()),
+        }
+
+    return {
+        "status": "success",
+        "modules": loaded_modules,
+        "skipped_duplicates": skipped_duplicates,
+    }

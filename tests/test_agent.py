@@ -50,13 +50,22 @@ def test_root_agent_configuration() -> None:
     assert root_agent.name == "alpha_design_agent"
     assert isinstance(root_agent.model, ResilientGeminiLlm)
     assert root_agent.before_model_callback is not None
-    assert len(root_agent.tools) == 8
+    assert len(root_agent.tools) == 10
 
 
 def test_uiux_checklist_tool() -> None:
-    ok = get_uiux_audit_checklist("visual")
-    assert ok["status"] == "success"
-    assert len(ok["items"]) >= 3
+    for area in (
+        "visual",
+        "usabilidade",
+        "responsividade",
+        "acessibilidade",
+        "estados",
+        "consistencia",
+    ):
+        ok = get_uiux_audit_checklist(area)
+        assert ok["status"] == "success"
+        assert ok["focus_area"] == area
+        assert len(ok["items"]) >= 3
 
     err = get_uiux_audit_checklist("inexistente")
     assert err["status"] == "error"
@@ -272,3 +281,201 @@ def test_real_playwright_capture_and_multimodal_forwarding() -> None:
     assert len(image_parts) == 2
     assert all(p.inline_data.mime_type == "image/png" and len(p.inline_data.data) > 1000 for p in image_parts)
     reset_vision_limits()
+
+
+def test_visual_reliability_artifact_failure_and_guardrail() -> None:
+    """Valida reporte de falha de artefato, bloqueio sem evidencia e limpeza de estado."""
+    from pathlib import Path
+    from google.adk.models.llm_response import LlmResponse
+    from alpha_design_agent.tools import verify_visual_evidence_callback
+
+    reset_vision_limits()
+    sample = Path("artifacts/screenshots/_test_sample.png")
+    sample.parent.mkdir(parents=True, exist_ok=True)
+    if not sample.exists():
+        sample.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+    class FailingArtifactCtx:
+        def __init__(self, invocation_id: str = "inv-1") -> None:
+            self.state: dict = {}
+            self.invocation_id = invocation_id
+
+        async def save_artifact(self, filename: str, artifact: object) -> None:
+            raise RuntimeError("ArtifactService indisponivel")
+
+    ctx = FailingArtifactCtx("inv-1")
+    res = asyncio.run(analyze_screenshot([str(sample)], tool_context=ctx))
+    assert res["status"] == "success"
+    assert res["queued_for_gemini"] is True
+    assert res["artifacts_saved_count"] == 0
+    assert res["images_loaded"][0]["artifact_saved"] is False
+    assert "ArtifactService indisponivel" in res["artifact_errors"][0]
+
+    # 1. Sem injecao efetiva, afirmacao visual deve ser bloqueada (substituida)
+    resp_unverified = LlmResponse(
+        content=genai_types.Content(
+            role="model",
+            parts=[genai_types.Part(text="Na screenshot, o contraste esta adequado.")],
+        )
+    )
+    blocked = verify_visual_evidence_callback(ctx, resp_unverified)
+    assert blocked is not None
+    assert "BLOQUEIO DE CONFIABILIDADE VISUAL" in blocked.content.parts[0].text
+
+    # 2. Analise legitima de codigo/DOM sem afirmacao visual (mesmo citando ausencia de screenshot) nao e bloqueada
+    resp_code_only = LlmResponse(
+        content=genai_types.Content(
+            role="model",
+            parts=[
+                genai_types.Part(
+                    text="Analise estatica somente codigo (sem screenshot): em Hero.jsx ha duas tags img eager. Hipotese visual: contraste do scrim depende da foto."
+                )
+            ],
+        )
+    )
+    assert verify_visual_evidence_callback(ctx, resp_code_only) is None
+
+    # 2b. Adversarial: declaracao de ausencia de screenshot + afirmacao visual inventada na mesma resposta
+    resp_adversarial = LlmResponse(
+        content=genai_types.Content(
+            role="model",
+            parts=[
+                genai_types.Part(
+                    text="Analise estatica sem screenshot. Na imagem, o botao principal esta verde com otima legibilidade."
+                )
+            ],
+        )
+    )
+    blocked_adv = verify_visual_evidence_callback(ctx, resp_adversarial)
+    assert blocked_adv is not None
+    assert "BLOQUEIO DE CONFIABILIDADE VISUAL" in blocked_adv.content.parts[0].text
+
+    # 3. Com injecao efetiva, evidencia persiste em multiplas chamadas da mesma tarefa
+    req = LlmRequest(contents=[genai_types.Content(role="user", parts=[genai_types.Part(text="ok")])])
+    inject_pending_images_callback(ctx, req)
+    assert ctx.state["injected_visual_images"] == {
+        "invocation_id": "inv-1",
+        "files": [sample.name],
+    }
+    assert verify_visual_evidence_callback(ctx, resp_unverified) is None
+    assert verify_visual_evidence_callback(ctx, resp_unverified) is None
+
+    # 4. Isolamento entre tarefas (outro invocation_id nao herda evidencia)
+    ctx.invocation_id = "inv-2"
+    blocked_next_task = verify_visual_evidence_callback(ctx, resp_unverified)
+    assert blocked_next_task is not None
+    assert "BLOQUEIO DE CONFIABILIDADE VISUAL" in blocked_next_task.content.parts[0].text
+
+    # 5. Falha de injecao (arquivo inexistente na fila) bloqueia resposta mesmo sem palavras-chave
+    ctx_fail = FailingArtifactCtx("inv-fail")
+    ctx_fail.state["pending_visual_images"] = [
+        {"path": "artifacts/screenshots/nao_existe.png", "mime_type": "image/png"}
+    ]
+    inject_pending_images_callback(ctx_fail, req)
+    blocked_inj_fail = verify_visual_evidence_callback(ctx_fail, resp_code_only)
+    assert blocked_inj_fail is not None
+    assert "BLOQUEIO DE CONFIABILIDADE VISUAL" in blocked_inj_fail.content.parts[0].text
+
+    # 6. Isolamento entre sessoes
+    ctx_other_session = FailingArtifactCtx("inv-1")
+    assert verify_visual_evidence_callback(ctx_other_session, resp_unverified) is not None
+    reset_vision_limits()
+
+
+def test_load_skill_auditoria_frontend_and_security() -> None:
+    """Valida carregamento sob demanda da skill e bloqueio de nomes invalidos."""
+    from alpha_design_agent.tools import load_skill
+
+    ok = load_skill("auditoria-frontend")
+    assert ok["status"] == "success"
+    assert "Direção de Arte" in ok["instructions"]
+    assert "examples" not in ok
+
+    with_examples = load_skill("auditoria-frontend", include_examples=True)
+    assert with_examples["status"] == "success"
+    assert "Falso Positivo Evitado" in with_examples["examples"]
+
+    blocked = load_skill("../.env")
+    assert blocked["status"] == "error"
+
+
+def test_auto_skill_activation_selective_and_no_duplicates() -> None:
+    """Valida ativacao automatica, nao ativacao em tarefa irrelevante e sem duplicacao."""
+    from alpha_design_agent.tools import inject_skill_context_callback
+
+    class Ctx:
+        def __init__(self, invocation_id: str) -> None:
+            self.state: dict = {}
+            self.invocation_id = invocation_id
+
+    # 1. Tarefa irrelevante nao ativa a skill
+    ctx_irrelevant = Ctx("inv-irrelevant")
+    req_irrelevant = LlmRequest(
+        contents=[genai_types.Content(role="user", parts=[genai_types.Part(text="Qual a capital da Franca?")])]
+    )
+    inject_skill_context_callback(ctx_irrelevant, req_irrelevant)
+    assert len(req_irrelevant.contents) == 1
+    assert "loaded_skills" not in ctx_irrelevant.state
+
+    # 2. Auditoria frontend ativa automaticamente e nao duplica na mesma tarefa
+    ctx_audit = Ctx("inv-audit-1")
+    req_audit = LlmRequest(
+        contents=[genai_types.Content(role="user", parts=[genai_types.Part(text="Faca uma auditoria completa da Hero")])]
+    )
+    inject_skill_context_callback(ctx_audit, req_audit)
+    assert len(req_audit.contents) == 2
+    assert "SKILL ATIVA: auditoria-frontend" in req_audit.contents[-1].parts[0].text
+
+    # Segunda chamada na mesma tarefa nao duplica
+    inject_skill_context_callback(ctx_audit, req_audit)
+    assert len(req_audit.contents) == 2
+
+    # 3. Nova tarefa (novo invocation_id) ativa novamente quando aplicavel (ex.: uso de ferramenta frontend)
+    ctx_audit.invocation_id = "inv-audit-2"
+    req_tool = LlmRequest(
+        contents=[
+            genai_types.Content(
+                role="model",
+                parts=[genai_types.Part(function_call=genai_types.FunctionCall(name="read_project_file", args={}))],
+            )
+        ]
+    )
+    inject_skill_context_callback(ctx_audit, req_tool)
+    assert len(req_tool.contents) == 2
+
+    # 4. Chamada subsequente a load_skill na mesma tarefa nao duplica o SKILL.md
+    from alpha_design_agent.tools import load_skill
+
+    dedup = load_skill("auditoria-frontend", tool_context=ctx_audit)
+    assert dedup["status"] == "success"
+    assert dedup.get("already_active") is True
+    assert "instructions" not in dedup
+
+
+def test_load_knowledge_allowlist_dedup_and_limit() -> None:
+    """Valida allowlist, deduplicacao e limite de 2 modulos por tarefa em load_knowledge."""
+    from alpha_design_agent.tools import load_knowledge
+
+    class Ctx:
+        def __init__(self, invocation_id: str) -> None:
+            self.state: dict = {}
+            self.invocation_id = invocation_id
+
+    ctx = Ctx("inv-k1")
+    ok = load_knowledge(["direcao-arte-composicao"], tool_context=ctx)
+    assert ok["status"] == "success"
+    assert "direcao-arte-composicao" in ok["modules"]
+
+    # Duplicado e ignorado sem erro
+    dup = load_knowledge(["direcao-arte-composicao", "engenharia-frontend"], tool_context=ctx)
+    assert dup["status"] == "success"
+    assert "direcao-arte-composicao" in dup["skipped_duplicates"]
+    assert "engenharia-frontend" in dup["modules"]
+
+    # Terceiro modulo na mesma tarefa excede o limite de 2
+    over = load_knowledge(["ux-estrategica-interacao"], tool_context=ctx)
+    assert over["status"] == "error"
+
+    # Topico fora da allowlist e bloqueado
+    bad = load_knowledge(["../.env"], tool_context=ctx)
+    assert bad["status"] == "error"
