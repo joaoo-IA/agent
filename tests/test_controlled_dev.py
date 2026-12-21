@@ -80,3 +80,118 @@ def test_local_preview_port_restriction_and_lifecycle(tmp_path: Path, monkeypatc
     finally:
         stopped = stop_local_preview()
         assert stopped["status"] == "success"
+
+
+def test_playwright_detects_blank_page_and_js_error(tmp_path: Path, monkeypatch) -> None:
+    """Reproduz pagina em branco + erro JS via preview local + Playwright (sem Gemini)."""
+    import asyncio
+    from alpha_design_agent.tools import (
+        inspect_page_with_playwright,
+        list_writable_files,
+        read_writable_file,
+        reset_browser_limits,
+    )
+
+    reset_browser_limits()
+    reset_write_state()
+    monkeypatch.setenv("ALPHA_WRITE_ROOT", str(tmp_path))
+
+    # 1. Pagina em branco com erro JS
+    write_frontend_file(
+        "index.html",
+        "<!doctype html><html><body><script>throw new Error('boom');</script></body></html>",
+    )
+    listed = list_writable_files()
+    assert listed["status"] == "success"
+    assert "index.html" in listed["files"]
+    assert read_writable_file("index.html")["status"] == "success"
+
+    started = start_local_preview(port=8126)
+    assert started["status"] == "success"
+    try:
+        broken = asyncio.run(
+            inspect_page_with_playwright(started["url"], viewport="desktop", take_screenshot=False)
+        )
+        assert broken["status"] == "render_error"
+        assert broken["render_healthy"] is False
+        assert any("Pagina em branco" in issue for issue in broken["render_issues"])
+        assert any("boom" in err for err in broken["page_errors"])
+
+        # 2. Correcao restaura render_healthy = True
+        write_frontend_file(
+            "index.html",
+            "<!doctype html><html><body><h1>Demo Saudavel</h1></body></html>",
+        )
+        healthy = asyncio.run(
+            inspect_page_with_playwright(started["url"], viewport="desktop", take_screenshot=False)
+        )
+        assert healthy["status"] == "success"
+        assert healthy["render_healthy"] is True
+        assert healthy["render_issues"] == []
+    finally:
+        stop_local_preview()
+        reset_browser_limits()
+        reset_write_state()
+
+
+def test_full_deterministic_cycle_before_after_screenshots_and_rollback(monkeypatch) -> None:
+    """Ciclo completo deterministico em demo_frontend: leitura, edicao, preview, antes/depois e rollback."""
+    import asyncio
+    from alpha_design_agent.tools import (
+        inspect_page_with_playwright,
+        list_writable_files,
+        reset_browser_limits,
+    )
+
+    demo_dir = Path("demo_frontend").resolve()
+    assert demo_dir.is_dir()
+
+    reset_browser_limits()
+    reset_write_state()
+    monkeypatch.setenv("ALPHA_WRITE_ROOT", str(demo_dir))
+
+    # Isolamento: list_writable_files deve ler demo_frontend
+    struct = list_writable_files()
+    assert struct["status"] == "success"
+    assert "index.html" in struct["files"]
+
+    started = start_local_preview(port=8128)
+    assert started["status"] == "success"
+    try:
+        before = asyncio.run(
+            inspect_page_with_playwright(started["url"], viewport="desktop", take_screenshot=True)
+        )
+        assert before["status"] == "success"
+        assert before["render_healthy"] is True
+        before_path = Path(before["screenshot_path"])
+        assert before_path.is_file() and before_path.stat().st_size >= 5000
+
+        css_orig = (demo_dir / "styles.css").read_text(encoding="utf-8")
+        css_new = css_orig.replace("--bg: #f6f4ef;", "--bg: #1e293b;").replace("--ink: #1e1f1c;", "--ink: #f8fafc;")
+        assert css_new != css_orig
+        edited = write_frontend_file("styles.css", css_new)
+        assert edited["status"] == "success"
+
+        html_orig = (demo_dir / "index.html").read_text(encoding="utf-8")
+        html_new = html_orig.replace("Agendamento simples para studios independentes", "Studio Demo — Tema Escuro Ativo")
+        assert write_frontend_file("index.html", html_new)["status"] == "success"
+
+        after = asyncio.run(
+            inspect_page_with_playwright(started["url"], viewport="desktop", take_screenshot=True)
+        )
+        assert after["status"] == "success"
+        assert after["render_healthy"] is True
+        after_path = Path(after["screenshot_path"])
+        assert after_path.is_file() and after_path.stat().st_size >= 5000
+
+        # Nomes exclusivos e bytes distintos
+        assert before_path != after_path
+        assert before_path.read_bytes() != after_path.read_bytes()
+
+        rb = rollback_frontend_changes()
+        assert rb["status"] == "success"
+        assert (demo_dir / "styles.css").read_text(encoding="utf-8") == css_orig
+    finally:
+        stop_local_preview()
+        reset_browser_limits()
+        reset_write_state()

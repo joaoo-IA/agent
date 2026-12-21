@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -15,12 +16,14 @@ logger = logging.getLogger("alpha_design_agent.playwright")
 SCREENSHOTS_DIR = Path("artifacts/screenshots")
 MAX_BROWSER_CALLS_PER_SESSION = 6
 _browser_call_count = 0
+_screenshot_seq = 0
 
 
 def reset_browser_limits() -> None:
     """Reseta contador de chamadas do Playwright (util em testes)."""
-    global _browser_call_count
+    global _browser_call_count, _screenshot_seq
     _browser_call_count = 0
+    _screenshot_seq = 0
 VIEWPORTS: dict[str, dict[str, int]] = {
     "desktop": {"width": 1440, "height": 900},
     "mobile": {"width": 390, "height": 844},
@@ -28,9 +31,11 @@ VIEWPORTS: dict[str, dict[str, int]] = {
 
 
 def _safe_filename(url: str, viewport: str) -> str:
+    global _screenshot_seq
+    _screenshot_seq += 1
     parsed = urlparse(url)
     host = re.sub(r"[^a-zA-Z0-9_-]", "_", parsed.netloc or "local")
-    return f"{host}_{viewport}.png"
+    return f"{host}_{viewport}_{int(time.time())}_{_screenshot_seq}.png"
 
 
 async def inspect_page_with_playwright(
@@ -73,8 +78,16 @@ async def inspect_page_with_playwright(
             context = await browser.new_context(viewport=vp)
             page = await context.new_page()
             page.set_default_timeout(timeout_ms)
+            page_errors: list[str] = []
+            console_errors: list[str] = []
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
 
-            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            resp = await page.goto(url, wait_until="load", timeout=timeout_ms)
+            http_status = resp.status if resp is not None else None
             if click_selector.strip():
                 await page.locator(click_selector.strip()).first.click(timeout=5000)
 
@@ -87,20 +100,39 @@ async def inspect_page_with_playwright(
                     headingsCount: document.querySelectorAll('h1,h2,h3').length,
                     buttonsCount: document.querySelectorAll('button,[role="button"]').length,
                     linksCount: document.querySelectorAll('a').length,
+                    bodyTextLength: (document.body?.innerText || '').trim().length,
+                    visibleElements: document.body ? Array.from(document.body.children).filter(el => el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE').length : 0,
                     bodyTextPreview: (document.body?.innerText || '').slice(0, 1200)
                 })"""
             )
             title = await page.title()
             final_url = page.url
 
+            render_issues: list[str] = []
+            if http_status is not None and http_status >= 400:
+                render_issues.append(f"HTTP {http_status}")
+            if page_errors:
+                render_issues.append(f"{len(page_errors)} erro(s) JS (pageerror)")
+            if metrics["bodyTextLength"] == 0 and metrics["visibleElements"] == 0:
+                render_issues.append("Pagina em branco (sem texto e sem elementos visiveis no body)")
+            render_healthy = len(render_issues) == 0
+
             if take_screenshot:
                 SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
                 target = SCREENSHOTS_DIR / _safe_filename(final_url, vp_key)
                 await page.screenshot(path=str(target), full_page=False)
                 screenshot_path = str(target)
+                if target.stat().st_size < 3000:
+                    render_issues.append("Screenshot visualmente vazia (< 3000 bytes)")
+                    render_healthy = False
 
             return {
-                "status": "success",
+                "status": "success" if render_healthy else "render_error",
+                "render_healthy": render_healthy,
+                "render_issues": render_issues,
+                "http_status": http_status,
+                "page_errors": page_errors[:5],
+                "console_errors": console_errors[:5],
                 "title": title,
                 "url": final_url,
                 "viewport": vp,

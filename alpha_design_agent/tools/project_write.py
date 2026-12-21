@@ -171,3 +171,40 @@ def rollback_frontend_changes(
         reverted.append(rel_key)
 
     return {"status": "success", "reverted": reverted}
+
+
+def list_writable_files() -> dict[str, Any]:
+    """Lista arquivos permitidos dentro de ALPHA_WRITE_ROOT."""
+    try:
+        root = _get_write_root()
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+    files: list[str] = []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root)
+        if any(part.lower() in BLOCKED_SEGMENTS or part.lower().startswith(".env") for part in rel.parts):
+            continue
+        if p.suffix.lower() in ALLOWED_WRITE_EXTENSIONS:
+            files.append(str(rel).replace("\\", "/"))
+        if len(files) >= 50:
+            break
+    return {"status": "success", "root": str(root), "files": files}
+
+
+def read_writable_file(relative_path: str) -> dict[str, Any]:
+    """Le um arquivo autorizado dentro de ALPHA_WRITE_ROOT."""
+    try:
+        root, target = _validate_write_target(relative_path)
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+    if not target.is_file():
+        return {"status": "error", "message": f"Arquivo nao encontrado em ALPHA_WRITE_ROOT: '{relative_path}'."}
+    return {
+        "status": "success",
+        "path": str(target.relative_to(root)).replace("\\", "/"),
+        "content": target.read_text(encoding="utf-8", errors="replace")[:MAX_WRITE_BYTES],
+    }

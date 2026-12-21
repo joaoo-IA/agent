@@ -12,9 +12,11 @@ from .tools import (
     inspect_page_with_playwright,
     inspect_project_stack,
     list_project_structure,
+    list_writable_files,
     load_knowledge,
     load_skill,
     read_project_file,
+    read_writable_file,
     rollback_frontend_changes,
     search_project_code,
     search_web_references,
@@ -108,11 +110,12 @@ root_agent = Agent(
         "Para auditorias completas ou estrategicas, carregue 'auditoria-frontend' via 'load_skill'.\n"
         "5. Para analisar codigo autorizado (somente leitura), use 'list_project_structure', "
         "'inspect_project_stack', 'search_project_code' e 'read_project_file'.\n"
-        "6. Para implementar/preview controlado em ALPHA_WRITE_ROOT (quando autorizado), "
+        "6. Para implementar/preview controlado em ALPHA_WRITE_ROOT (quando autorizado): "
+        "use 'list_writable_files' e 'read_writable_file' (nao misture com ALPHA_WORKSPACE_ROOT), "
         "capture baseline antes, edite via 'write_frontend_file', valide com "
-        "'start_local_preview' + Playwright/analyze_screenshot (comparando antes/depois), "
-        "limite autocorrecoes a 2 tentativas, use 'rollback_frontend_changes' se "
-        "insatisfatorio e encerre com 'stop_local_preview'.\n\n"
+        "'start_local_preview' + Playwright/analyze_screenshot. Se 'render_healthy' for False "
+        "ou houver pagina em branco/erro JS, NAO declare sucesso: corrija (max 2x) ou "
+        "reverta com 'rollback_frontend_changes'. Encerre com 'stop_local_preview'.\n\n"
         "METODOLOGIA DE ANALISE E REVISAO CRITICA:\n"
         "6. Inteligencia visual e tecnica: avalie composicao, equilibrio, hierarquia, "
         "tipografia, ritmo visual, proporcoes e identidade da marca em conjunto com "
@@ -144,6 +147,8 @@ root_agent = Agent(
         search_project_code,
         inspect_project_stack,
         write_frontend_file,
+        list_writable_files,
+        read_writable_file,
         rollback_frontend_changes,
         start_local_preview,
         stop_local_preview,

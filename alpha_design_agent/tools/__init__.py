@@ -10,6 +10,8 @@ from .project_access import (
     search_project_code,
 )
 from .project_write import (
+    list_writable_files,
+    read_writable_file,
     reset_write_state,
     rollback_frontend_changes,
     write_frontend_file,
@@ -30,9 +32,11 @@ __all__ = [
     "inspect_page_with_playwright",
     "inspect_project_stack",
     "list_project_structure",
+    "list_writable_files",
     "load_knowledge",
     "load_skill",
     "read_project_file",
+    "read_writable_file",
     "reset_browser_limits",
     "reset_project_access_limits",
     "reset_search_state",
