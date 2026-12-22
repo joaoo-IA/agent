@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 import httpx
 from ddgs import DDGS
+from google.adk.tools.tool_context import ToolContext
 
-from .research_registry import is_safe_public_url
+from .research_registry import auto_register_search_results, is_safe_public_url
 
 logger = logging.getLogger("alpha_design_agent.web_search")
 
@@ -54,6 +55,7 @@ def search_web_references(
     query: str,
     max_results: int = 5,
     validate_urls: bool = True,
+    tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
     """Pesquisa referencias reais na internet (UI/UX, sites, docs, concorrentes).
 
@@ -122,4 +124,5 @@ def search_web_references(
         "results": formatted,
     }
     _search_cache[cache_key] = result
+    auto_register_search_results(formatted, tool_context)
     return result

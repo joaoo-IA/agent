@@ -111,3 +111,66 @@ def test_5_ssrf_blocks_private_metadata_and_allows_authorized_preview() -> None:
     assert blocked["status"] == "error"
     assert "SSRF" in blocked["message"]
     reset_browser_limits()
+
+
+def test_6_natural_research_intent_and_auto_tracking() -> None:
+    """Solicitacao natural ativa skill e auto_register rastreia busca -> acesso -> visual."""
+    from alpha_design_agent.tools.research_registry import (
+        auto_register_page_access,
+        auto_register_search_results,
+        mark_visual_analyzed_by_screenshots,
+    )
+
+    class Ctx:
+        def __init__(self, inv: str) -> None:
+            self.state: dict = {}
+            self.invocation_id = inv
+
+    ctx = Ctx("inv-nat-1")
+    req = LlmRequest(
+        contents=[genai_types.Content(role="user", parts=[genai_types.Part(text="Investigue melhores praticas de mercado para agendamento")])]
+    )
+    inject_skill_context_callback(ctx, req)
+    assert len(req.contents) == 2
+    assert "SKILL ATIVA: pesquisa-referencias" in req.contents[-1].parts[0].text
+
+    auto_register_search_results([{"title": "Fresha", "url": "https://www.fresha.com/"}], ctx)
+    assert ctx.state["research_references"]["https://www.fresha.com/"]["state"] == "found_in_search"
+
+    auto_register_page_access("https://www.fresha.com/", "mobile", "artifacts/screenshots/fresha.png", True, ctx)
+    assert ctx.state["research_references"]["https://www.fresha.com/"]["state"] == "page_accessed"
+
+    mark_visual_analyzed_by_screenshots(["artifacts/screenshots/fresha.png"], ctx.state)
+    assert ctx.state["research_references"]["https://www.fresha.com/"]["state"] == "visually_analyzed"
+
+
+def test_7_research_verification_callback_metrics_and_honest_partial() -> None:
+    """Bloqueia/avisa metrica sem fonte e pesquisa sem acesso, mas permite entrega parcial honesta."""
+    from google.adk.models.llm_response import LlmResponse
+    from alpha_design_agent.tools import verify_research_evidence_callback
+
+    class Ctx:
+        def __init__(self, inv: str) -> None:
+            self.state: dict = {"research_required_invocation": inv, "research_references": {}}
+            self.invocation_id = inv
+
+    ctx = Ctx("inv-ver-1")
+    resp_bad = LlmResponse(
+        content=genai_types.Content(
+            role="model",
+            parts=[genai_types.Part(text="Estudos mostram aumento de 28% na conversao.")],
+        )
+    )
+    checked = verify_research_evidence_callback(ctx, resp_bad)
+    assert checked is not None
+    txt = checked.content.parts[-1].text
+    assert "AVISO DE MÉTRICA SEM FONTE" in txt
+    assert "AVISO DE PESQUISA SEM EVIDÊNCIA" in txt
+
+    resp_honest = LlmResponse(
+        content=genai_types.Content(
+            role="model",
+            parts=[genai_types.Part(text="Entrega parcial: nao foi possivel acessar os concorrentes. Hipotese: melhoria de 28%.")],
+        )
+    )
+    assert verify_research_evidence_callback(ctx, resp_honest) is None

@@ -22,7 +22,22 @@ LOADED_SKILLS_STATE_KEY = "loaded_skills"
 LOADED_KNOWLEDGE_STATE_KEY = "loaded_knowledge"
 MAX_KNOWLEDGE_PER_TASK = 2
 
-_RESEARCH_ACTIONS = ("pesquisa", "pesquise", "busque", "benchmark", "referencia", "referências", "concorrente", "concorrentes")
+_RESEARCH_ACTIONS = (
+    "pesquisa",
+    "pesquise",
+    "busque",
+    "benchmark",
+    "referencia",
+    "referências",
+    "concorrente",
+    "concorrentes",
+    "mercado",
+    "melhores praticas",
+    "melhores práticas",
+    "investigue",
+    "descoberta",
+    "compare com outros",
+)
 
 _FRONTEND_TOOLS = {
     "inspect_page_with_playwright",

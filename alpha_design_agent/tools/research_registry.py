@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from datetime import date
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from google.adk.agents.callback_context import CallbackContext
+from google.adk.models.llm_response import LlmResponse
 from google.adk.tools.tool_context import ToolContext
+from google.genai import types as genai_types
 
 PREVIEW_PORT_MIN = 8100
 PREVIEW_PORT_MAX = 8199
 RESEARCH_BUDGET_MAX_QUERIES = 2
 RESEARCH_BUDGET_MAX_REFS = 3
 RESEARCH_STATE_KEY = "research_references"
+RESEARCH_REQUIRED_KEY = "research_required_invocation"
 
 VALID_STATES = {"found_in_search", "page_accessed", "visually_analyzed", "access_failed"}
 
@@ -111,3 +116,127 @@ def record_research_reference(
         tool_context.state[RESEARCH_STATE_KEY] = refs
 
     return {"status": "success", "reference": entry}
+
+
+def auto_register_search_results(
+    results: list[dict[str, Any]],
+    tool_context: Optional[ToolContext],
+) -> None:
+    """Registra automaticamente URLs retornadas pela busca com estado 'found_in_search'."""
+    if tool_context is None:
+        return
+    inv_id = str(getattr(tool_context, "invocation_id", None) or "default")
+    tool_context.state[RESEARCH_REQUIRED_KEY] = inv_id
+    refs = dict(tool_context.state.get(RESEARCH_STATE_KEY) or {})
+    for item in results:
+        url = str(item.get("url", "")).strip()
+        if not url or url in refs:
+            continue
+        refs[url] = {
+            "ref_id": f"REF-{len(refs) + 1:02d}",
+            "product_name": str(item.get("title", ""))[:60],
+            "url": url,
+            "queried_at": date.today().isoformat(),
+            "state": "found_in_search",
+            "invocation_id": inv_id,
+            "viewport": None,
+            "screenshot_path": None,
+            "confidence": "baixa",
+        }
+    tool_context.state[RESEARCH_STATE_KEY] = refs
+
+
+def auto_register_page_access(
+    url: str,
+    viewport: str,
+    screenshot_path: str | None,
+    render_healthy: bool,
+    tool_context: Optional[ToolContext],
+) -> None:
+    """Atualiza automaticamente o estado da referencia apos navegacao Playwright."""
+    if tool_context is None:
+        return
+    inv_id = str(getattr(tool_context, "invocation_id", None) or "default")
+    refs = dict(tool_context.state.get(RESEARCH_STATE_KEY) or {})
+    entry = dict(refs.get(url) or {
+        "ref_id": f"REF-{len(refs) + 1:02d}",
+        "product_name": urlparse(url).netloc or url,
+        "url": url,
+        "queried_at": date.today().isoformat(),
+    })
+    entry["invocation_id"] = inv_id
+    entry["viewport"] = viewport
+    entry["screenshot_path"] = screenshot_path
+    entry["state"] = "page_accessed" if render_healthy else "access_failed"
+    refs[url] = entry
+    tool_context.state[RESEARCH_STATE_KEY] = refs
+
+
+def mark_visual_analyzed_by_screenshots(
+    screenshot_paths: list[str],
+    state: dict[str, Any],
+) -> None:
+    """Promove para 'visually_analyzed' apenas referencias cuja screenshot foi injetada."""
+    refs = dict(state.get(RESEARCH_STATE_KEY) or {})
+    if not refs or not screenshot_paths:
+        return
+    names = {p.replace("\\", "/").split("/")[-1] for p in screenshot_paths}
+    changed = False
+    for url, entry in refs.items():
+        sp = str(entry.get("screenshot_path") or "").replace("\\", "/").split("/")[-1]
+        if sp and sp in names and entry.get("state") == "page_accessed":
+            entry["state"] = "visually_analyzed"
+            changed = True
+    if changed:
+        state[RESEARCH_STATE_KEY] = refs
+
+
+def verify_research_evidence_callback(
+    callback_context: CallbackContext, llm_response: LlmResponse
+) -> Optional[LlmResponse]:
+    """Verifica rastreabilidade de metricas e conclusao honesta de pesquisa externa."""
+    if not llm_response.content or not llm_response.content.parts:
+        return None
+    if any(getattr(p, "function_call", None) is not None for p in llm_response.content.parts):
+        return None
+
+    inv_id = str(getattr(callback_context, "invocation_id", None) or "default")
+    text_parts = [p.text for p in llm_response.content.parts if getattr(p, "text", None)]
+    full_text = "\n".join(text_parts)
+    low = full_text.lower()
+
+    warnings: list[str] = []
+
+    # 1. Metricas percentuais sem URL e sem classificacao como hipotese
+    has_percent = bool(re.search(r"\b\d+(?:[.,]\d+)?\s*%", full_text))
+    has_url = bool(re.search(r"https?://\S+", full_text))
+    has_hypothesis_marker = any(
+        tok in low for tok in ("hipotese", "hipótese", "estimativa", "nao verificado", "não verificado")
+    )
+    if has_percent and not has_url and not has_hypothesis_marker:
+        warnings.append(
+            "[AVISO DE MÉTRICA SEM FONTE] Percentuais apresentados sem URL identificável; "
+            "considere-os hipóteses não verificadas."
+        )
+
+    # 2. Pesquisa exigida sem nenhuma referencia efetivamente acessada
+    if callback_context.state.get(RESEARCH_REQUIRED_KEY) == inv_id:
+        refs = callback_context.state.get(RESEARCH_STATE_KEY) or {}
+        investigated = [
+            r for r in refs.values()
+            if r.get("invocation_id") == inv_id
+            and r.get("state") in {"page_accessed", "visually_analyzed"}
+        ]
+        honest_partial = any(
+            tok in low for tok in ("parcial", "nao foi possivel", "não foi possível", "falha de acesso", "limitacao", "limitação")
+        )
+        if not investigated and not honest_partial:
+            warnings.append(
+                "[AVISO DE PESQUISA SEM EVIDÊNCIA] Nenhuma referência externa foi efetivamente "
+                "acessada nesta tarefa; resultados de busca isolados não comprovam inspeção."
+            )
+
+    if warnings:
+        llm_response.content.parts.append(genai_types.Part(text="\n\n" + "\n".join(warnings)))
+        return llm_response
+    return None

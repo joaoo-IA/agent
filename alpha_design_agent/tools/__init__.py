@@ -16,7 +16,11 @@ from .project_write import (
     rollback_frontend_changes,
     write_frontend_file,
 )
-from .research_registry import is_safe_public_url, record_research_reference
+from .research_registry import (
+    is_safe_public_url,
+    record_research_reference,
+    verify_research_evidence_callback,
+)
 from .skills_loader import inject_skill_context_callback, load_knowledge, load_skill
 from .vision_analysis import (
     analyze_screenshot,
@@ -50,6 +54,7 @@ __all__ = [
     "search_web_references",
     "start_local_preview",
     "stop_local_preview",
+    "verify_research_evidence_callback",
     "verify_visual_evidence_callback",
     "write_frontend_file",
 ]

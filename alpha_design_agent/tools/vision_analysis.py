@@ -12,6 +12,8 @@ from google.adk.models.llm_response import LlmResponse
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types as genai_types
 
+from .research_registry import mark_visual_analyzed_by_screenshots
+
 logger = logging.getLogger("alpha_design_agent.vision")
 
 ALLOWED_SCREENSHOT_DIR = Path("artifacts/screenshots").resolve()
@@ -204,6 +206,7 @@ def inject_pending_images_callback(
             "invocation_id": inv_id,
             "files": injected_names,
         }
+        mark_visual_analyzed_by_screenshots(injected_names, callback_context.state)
 
     return None
 
