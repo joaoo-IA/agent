@@ -118,6 +118,28 @@ def record_research_reference(
     return {"status": "success", "reference": entry}
 
 
+def consume_session_quota(
+    tool_context: Optional[ToolContext],
+    state_key: str,
+    limit: int,
+    fallback_count: int,
+) -> tuple[bool, int, int]:
+    """Contabiliza cota por sessao via tool_context.state quando disponivel.
+
+    Retorna (permitido, usado, restante).
+    """
+    if tool_context is not None:
+        used = int(tool_context.state.get(state_key, 0)) + 1
+        if used > limit:
+            return False, used - 1, 0
+        tool_context.state[state_key] = used
+        return True, used, max(0, limit - used)
+
+    if fallback_count > limit:
+        return False, fallback_count - 1, 0
+    return True, fallback_count, max(0, limit - fallback_count)
+
+
 def auto_register_search_results(
     results: list[dict[str, Any]],
     tool_context: Optional[ToolContext],

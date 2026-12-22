@@ -10,7 +10,11 @@ import httpx
 from ddgs import DDGS
 from google.adk.tools.tool_context import ToolContext
 
-from .research_registry import auto_register_search_results, is_safe_public_url
+from .research_registry import (
+    auto_register_search_results,
+    consume_session_quota,
+    is_safe_public_url,
+)
 
 logger = logging.getLogger("alpha_design_agent.web_search")
 
@@ -75,11 +79,17 @@ def search_web_references(
         return cached
 
     global _search_call_count
-    _search_call_count += 1
-    if _search_call_count > MAX_SEARCH_CALLS_PER_SESSION:
+    if tool_context is None:
+        _search_call_count += 1
+    allowed, used, remaining = consume_session_quota(
+        tool_context, "quota_search_calls", MAX_SEARCH_CALLS_PER_SESSION, _search_call_count
+    )
+    if not allowed:
         return {
             "status": "error",
             "message": f"Limite de {MAX_SEARCH_CALLS_PER_SESSION} pesquisas por sessao atingido.",
+            "quota_used": used,
+            "quota_remaining": 0,
             "results": [],
         }
 
@@ -121,6 +131,8 @@ def search_web_references(
         "status": "success",
         "query": clean_query,
         "count": len(formatted),
+        "quota_used": used,
+        "quota_remaining": remaining,
         "results": formatted,
     }
     _search_cache[cache_key] = result

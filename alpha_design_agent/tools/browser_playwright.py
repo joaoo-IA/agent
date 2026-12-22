@@ -12,7 +12,11 @@ from urllib.parse import urlparse
 from google.adk.tools.tool_context import ToolContext
 from playwright.async_api import async_playwright
 
-from .research_registry import auto_register_page_access, is_safe_public_url
+from .research_registry import (
+    auto_register_page_access,
+    consume_session_quota,
+    is_safe_public_url,
+)
 
 logger = logging.getLogger("alpha_design_agent.playwright")
 
@@ -66,11 +70,17 @@ async def inspect_page_with_playwright(
         return {"status": "error", "message": f"Destino bloqueado por seguranca (SSRF): {reason}"}
 
     global _browser_call_count
-    _browser_call_count += 1
-    if _browser_call_count > MAX_BROWSER_CALLS_PER_SESSION:
+    if tool_context is None:
+        _browser_call_count += 1
+    allowed, used, remaining = consume_session_quota(
+        tool_context, "quota_browser_calls", MAX_BROWSER_CALLS_PER_SESSION, _browser_call_count
+    )
+    if not allowed:
         return {
             "status": "error",
             "message": f"Limite de {MAX_BROWSER_CALLS_PER_SESSION} navegacoes Playwright por sessao atingido.",
+            "quota_used": used,
+            "quota_remaining": 0,
         }
 
     vp_key = viewport.strip().lower()

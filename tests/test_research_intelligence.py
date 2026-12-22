@@ -174,3 +174,36 @@ def test_7_research_verification_callback_metrics_and_honest_partial() -> None:
         )
     )
     assert verify_research_evidence_callback(ctx, resp_honest) is None
+
+
+def test_8_session_quota_isolation_between_sessions() -> None:
+    """Nova sessao nao herda cota gasta por sessao anterior."""
+    reset_search_state()
+
+    class SessionCtx:
+        def __init__(self, inv: str) -> None:
+            self.state: dict = {}
+            self.invocation_id = inv
+
+    ctx_a = SessionCtx("sess-a")
+    ctx_b = SessionCtx("sess-b")
+
+    with patch("alpha_design_agent.tools.web_search.DDGS") as mock_ddgs:
+        mock_ddgs.return_value.text.return_value = [
+            {"title": "Site", "href": "https://example.com/", "body": "ok"}
+        ]
+        # Sessao A esgota as 6 buscas
+        for i in range(MAX_SEARCH_CALLS_PER_SESSION):
+            res = search_web_references(f"sess a query {i}", validate_urls=False, tool_context=ctx_a)
+            assert res["status"] == "success"
+            assert res["quota_remaining"] == MAX_SEARCH_CALLS_PER_SESSION - (i + 1)
+
+        over_a = search_web_references("sess a extra", validate_urls=False, tool_context=ctx_a)
+        assert over_a["status"] == "error"
+
+        # Sessao B comeca limpa com cota completa
+        res_b = search_web_references("sess b query 1", validate_urls=False, tool_context=ctx_b)
+        assert res_b["status"] == "success"
+        assert res_b["quota_used"] == 1
+        assert res_b["quota_remaining"] == MAX_SEARCH_CALLS_PER_SESSION - 1
+    reset_search_state()

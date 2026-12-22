@@ -12,7 +12,10 @@ from google.adk.models.llm_response import LlmResponse
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types as genai_types
 
-from .research_registry import mark_visual_analyzed_by_screenshots
+from .research_registry import (
+    consume_session_quota,
+    mark_visual_analyzed_by_screenshots,
+)
 
 logger = logging.getLogger("alpha_design_agent.vision")
 
@@ -79,8 +82,12 @@ async def analyze_screenshot(
         tool_context: Contexto injetado automaticamente pelo Google ADK.
     """
     global _analyze_call_count
-    _analyze_call_count += 1
-    if _analyze_call_count > MAX_ANALYZE_CALLS_PER_SESSION:
+    if tool_context is None:
+        _analyze_call_count += 1
+    allowed, _, _ = consume_session_quota(
+        tool_context, "quota_analyze_calls", MAX_ANALYZE_CALLS_PER_SESSION, _analyze_call_count
+    )
+    if not allowed:
         return {
             "status": "error",
             "message": (
