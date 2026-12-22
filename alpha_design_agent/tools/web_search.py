@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 import httpx
 from ddgs import DDGS
+from google.adk.tools.tool_context import ToolContext
+
+from .research_registry import (
+    auto_register_search_results,
+    consume_session_quota,
+    is_safe_public_url,
+)
 
 logger = logging.getLogger("alpha_design_agent.web_search")
 
@@ -33,15 +40,17 @@ def _normalize_url(url: str) -> str:
 
 
 def _validate_url(url: str, timeout: float = 4.0) -> bool:
-    """Verifica rapidamente se a URL responde (HTTP < 400)."""
-    if not url or not url.startswith(("http://", "https://")):
+    """Verifica rapidamente se a URL e publica, segura e responde (HTTP < 400)."""
+    safe, _ = is_safe_public_url(url, allow_local_preview=False)
+    if not safe:
         return False
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
             resp = client.head(url)
             if resp.status_code == 405:
                 resp = client.get(url)
-            return resp.status_code < 400
+            final_safe, _ = is_safe_public_url(str(resp.url), allow_local_preview=False)
+            return final_safe and resp.status_code < 400
     except Exception:
         return False
 
@@ -50,6 +59,7 @@ def search_web_references(
     query: str,
     max_results: int = 5,
     validate_urls: bool = True,
+    tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
     """Pesquisa referencias reais na internet (UI/UX, sites, docs, concorrentes).
 
@@ -69,11 +79,17 @@ def search_web_references(
         return cached
 
     global _search_call_count
-    _search_call_count += 1
-    if _search_call_count > MAX_SEARCH_CALLS_PER_SESSION:
+    if tool_context is None:
+        _search_call_count += 1
+    allowed, used, remaining = consume_session_quota(
+        tool_context, "quota_search_calls", MAX_SEARCH_CALLS_PER_SESSION, _search_call_count
+    )
+    if not allowed:
         return {
             "status": "error",
             "message": f"Limite de {MAX_SEARCH_CALLS_PER_SESSION} pesquisas por sessao atingido.",
+            "quota_used": used,
+            "quota_remaining": 0,
             "results": [],
         }
 
@@ -115,7 +131,10 @@ def search_web_references(
         "status": "success",
         "query": clean_query,
         "count": len(formatted),
+        "quota_used": used,
+        "quota_remaining": remaining,
         "results": formatted,
     }
     _search_cache[cache_key] = result
+    auto_register_search_results(formatted, tool_context)
     return result

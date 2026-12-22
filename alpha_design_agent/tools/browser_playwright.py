@@ -6,10 +6,17 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlparse
 
+from google.adk.tools.tool_context import ToolContext
 from playwright.async_api import async_playwright
+
+from .research_registry import (
+    auto_register_page_access,
+    consume_session_quota,
+    is_safe_public_url,
+)
 
 logger = logging.getLogger("alpha_design_agent.playwright")
 
@@ -44,6 +51,7 @@ async def inspect_page_with_playwright(
     take_screenshot: bool = True,
     click_selector: str = "",
     timeout_ms: int = 20000,
+    tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
     """Abre uma URL real ou local, analisa layout/responsividade e captura screenshot.
 
@@ -57,12 +65,22 @@ async def inspect_page_with_playwright(
     if not url.startswith(("http://", "https://")):
         return {"status": "error", "message": "URL invalida. Use http:// ou https://."}
 
+    safe, reason = is_safe_public_url(url, allow_local_preview=True)
+    if not safe:
+        return {"status": "error", "message": f"Destino bloqueado por seguranca (SSRF): {reason}"}
+
     global _browser_call_count
-    _browser_call_count += 1
-    if _browser_call_count > MAX_BROWSER_CALLS_PER_SESSION:
+    if tool_context is None:
+        _browser_call_count += 1
+    allowed, used, remaining = consume_session_quota(
+        tool_context, "quota_browser_calls", MAX_BROWSER_CALLS_PER_SESSION, _browser_call_count
+    )
+    if not allowed:
         return {
             "status": "error",
             "message": f"Limite de {MAX_BROWSER_CALLS_PER_SESSION} navegacoes Playwright por sessao atingido.",
+            "quota_used": used,
+            "quota_remaining": 0,
         }
 
     vp_key = viewport.strip().lower()
@@ -86,6 +104,17 @@ async def inspect_page_with_playwright(
                 lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
             )
 
+            async def _ssrf_route_guard(route: Any) -> None:
+                req_url = route.request.url
+                if req_url.startswith(("http://", "https://")):
+                    ok, _ = is_safe_public_url(req_url, allow_local_preview=True)
+                    if not ok:
+                        await route.abort()
+                        return
+                await route.continue_()
+
+            await page.route("**/*", _ssrf_route_guard)
+
             resp = await page.goto(url, wait_until="load", timeout=timeout_ms)
             http_status = resp.status if resp is not None else None
             if click_selector.strip():
@@ -107,6 +136,13 @@ async def inspect_page_with_playwright(
             )
             title = await page.title()
             final_url = page.url
+            final_safe, final_reason = is_safe_public_url(final_url, allow_local_preview=True)
+            if not final_safe:
+                return {
+                    "status": "error",
+                    "render_healthy": False,
+                    "message": f"Redirect para destino proibido bloqueado (SSRF): {final_reason}",
+                }
 
             render_issues: list[str] = []
             if http_status is not None and http_status >= 400:
@@ -125,6 +161,8 @@ async def inspect_page_with_playwright(
                 if target.stat().st_size < 3000:
                     render_issues.append("Screenshot visualmente vazia (< 3000 bytes)")
                     render_healthy = False
+
+            auto_register_page_access(final_url, vp_key, screenshot_path, render_healthy, tool_context)
 
             return {
                 "status": "success" if render_healthy else "render_error",

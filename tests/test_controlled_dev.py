@@ -134,8 +134,8 @@ def test_playwright_detects_blank_page_and_js_error(tmp_path: Path, monkeypatch)
         reset_write_state()
 
 
-def test_full_deterministic_cycle_before_after_screenshots_and_rollback(monkeypatch) -> None:
-    """Ciclo completo deterministico em demo_frontend: leitura, edicao, preview, antes/depois e rollback."""
+def test_full_deterministic_cycle_before_after_screenshots_and_rollback(tmp_path: Path, monkeypatch) -> None:
+    """Ciclo completo deterministico em fixture isolada: leitura, edicao, preview, antes/depois e rollback."""
     import asyncio
     from alpha_design_agent.tools import (
         inspect_page_with_playwright,
@@ -143,8 +143,15 @@ def test_full_deterministic_cycle_before_after_screenshots_and_rollback(monkeypa
         reset_browser_limits,
     )
 
-    demo_dir = Path("demo_frontend").resolve()
-    assert demo_dir.is_dir()
+    demo_dir = tmp_path / "demo_isolated"
+    demo_dir.mkdir()
+    (demo_dir / "index.html").write_text(
+        "<!doctype html><html><head><link rel='stylesheet' href='styles.css'></head>"
+        "<body><main class='hero'><h1>Studio Demo</h1><p>Agendamento simples.</p></main></body></html>",
+        encoding="utf-8",
+    )
+    css_orig = ":root { --bg: #f6f4ef; --ink: #1e1f1c; }\nbody { background: var(--bg); color: var(--ink); }\n"
+    (demo_dir / "styles.css").write_text(css_orig, encoding="utf-8")
 
     reset_browser_limits()
     reset_write_state()
