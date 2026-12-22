@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 
 from playwright.async_api import async_playwright
 
+from .research_registry import is_safe_public_url
+
 logger = logging.getLogger("alpha_design_agent.playwright")
 
 SCREENSHOTS_DIR = Path("artifacts/screenshots")
@@ -56,6 +58,10 @@ async def inspect_page_with_playwright(
     """
     if not url.startswith(("http://", "https://")):
         return {"status": "error", "message": "URL invalida. Use http:// ou https://."}
+
+    safe, reason = is_safe_public_url(url, allow_local_preview=True)
+    if not safe:
+        return {"status": "error", "message": f"Destino bloqueado por seguranca (SSRF): {reason}"}
 
     global _browser_call_count
     _browser_call_count += 1
@@ -107,6 +113,13 @@ async def inspect_page_with_playwright(
             )
             title = await page.title()
             final_url = page.url
+            final_safe, final_reason = is_safe_public_url(final_url, allow_local_preview=True)
+            if not final_safe:
+                return {
+                    "status": "error",
+                    "render_healthy": False,
+                    "message": f"Redirect para destino proibido bloqueado (SSRF): {final_reason}",
+                }
 
             render_issues: list[str] = []
             if http_status is not None and http_status >= 400:

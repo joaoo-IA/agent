@@ -12,7 +12,7 @@ from google.adk.tools.tool_context import ToolContext
 from google.genai import types as genai_types
 
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
-ALLOWED_SKILLS = {"auditoria-frontend"}
+ALLOWED_SKILLS = {"auditoria-frontend", "pesquisa-referencias"}
 ALLOWED_KNOWLEDGE_TOPICS = {
     "direcao-arte-composicao",
     "ux-estrategica-interacao",
@@ -21,6 +21,8 @@ ALLOWED_KNOWLEDGE_TOPICS = {
 LOADED_SKILLS_STATE_KEY = "loaded_skills"
 LOADED_KNOWLEDGE_STATE_KEY = "loaded_knowledge"
 MAX_KNOWLEDGE_PER_TASK = 2
+
+_RESEARCH_ACTIONS = ("pesquisa", "pesquise", "busque", "benchmark", "referencia", "referências", "concorrente", "concorrentes")
 
 _FRONTEND_TOOLS = {
     "inspect_page_with_playwright",
@@ -97,7 +99,7 @@ def _should_activate_auditoria_frontend(llm_request: LlmRequest) -> bool:
             if fr and getattr(fr, "name", None) in _FRONTEND_TOOLS:
                 return True
             text = getattr(part, "text", None)
-            if text and getattr(content, "role", None) == "user":
+            if text and getattr(content, "role", None) == "user" and not text.startswith("[SISTEMA -"):
                 user_texts.append(text.lower())
 
     combined = "\n".join(user_texts)
@@ -106,44 +108,68 @@ def _should_activate_auditoria_frontend(llm_request: LlmRequest) -> bool:
     return has_action and has_target
 
 
+def _should_activate_pesquisa_referencias(llm_request: LlmRequest) -> bool:
+    """Detecta tarefa de pesquisa de referencias por uso de busca web ou intencao."""
+    user_texts: list[str] = []
+    for content in getattr(llm_request, "contents", []) or []:
+        for part in getattr(content, "parts", []) or []:
+            fc = getattr(part, "function_call", None)
+            fr = getattr(part, "function_response", None)
+            if fc and getattr(fc, "name", None) == "search_web_references":
+                return True
+            if fr and getattr(fr, "name", None) == "search_web_references":
+                return True
+            text = getattr(part, "text", None)
+            if text and getattr(content, "role", None) == "user" and not text.startswith("[SISTEMA -"):
+                user_texts.append(text.lower())
+
+    combined = "\n".join(user_texts)
+    return any(a in combined for a in _RESEARCH_ACTIONS)
+
+
 def inject_skill_context_callback(
     callback_context: CallbackContext, llm_request: LlmRequest
 ) -> Optional[LlmResponse]:
-    """Injeta automaticamente a skill 'auditoria-frontend' uma unica vez por tarefa."""
+    """Injeta automaticamente skills pertinentes uma unica vez por tarefa."""
     inv_id = str(getattr(callback_context, "invocation_id", None) or "default")
     record = callback_context.state.get(LOADED_SKILLS_STATE_KEY)
-    already_loaded = (
-        isinstance(record, dict)
-        and record.get("invocation_id") == inv_id
-        and "auditoria-frontend" in (record.get("skills") or [])
-    )
-    if already_loaded:
-        return None
+    active_skills: list[str] = []
+    if isinstance(record, dict) and record.get("invocation_id") == inv_id:
+        active_skills = list(record.get("skills") or [])
 
-    if not _should_activate_auditoria_frontend(llm_request):
-        return None
+    candidates: list[tuple[str, bool]] = [
+        ("auditoria-frontend", _should_activate_auditoria_frontend(llm_request)),
+        ("pesquisa-referencias", _should_activate_pesquisa_referencias(llm_request)),
+    ]
 
-    skill_data = load_skill("auditoria-frontend", include_examples=False)
-    if skill_data.get("status") != "success":
-        return None
-
-    llm_request.contents.append(
-        genai_types.Content(
-            role="user",
-            parts=[
-                genai_types.Part(
-                    text=(
-                        "[SISTEMA - SKILL ATIVA: auditoria-frontend]\n"
-                        f"{skill_data['instructions']}"
+    updated = False
+    for skill_name, should_load in candidates:
+        if skill_name in active_skills or not should_load:
+            continue
+        skill_data = load_skill(skill_name, include_examples=False)
+        if skill_data.get("status") != "success":
+            continue
+        llm_request.contents.append(
+            genai_types.Content(
+                role="user",
+                parts=[
+                    genai_types.Part(
+                        text=(
+                            f"[SISTEMA - SKILL ATIVA: {skill_name}]\n"
+                            f"{skill_data['instructions']}"
+                        )
                     )
-                )
-            ],
+                ],
+            )
         )
-    )
-    callback_context.state[LOADED_SKILLS_STATE_KEY] = {
-        "invocation_id": inv_id,
-        "skills": ["auditoria-frontend"],
-    }
+        active_skills.append(skill_name)
+        updated = True
+
+    if updated:
+        callback_context.state[LOADED_SKILLS_STATE_KEY] = {
+            "invocation_id": inv_id,
+            "skills": active_skills,
+        }
     return None
 
 

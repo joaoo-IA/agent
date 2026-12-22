@@ -17,7 +17,8 @@ designeragente/
 │       ├── browser_playwright.py   # Navegação, métricas de layout e screenshots
 │       ├── project_access.py       # Acesso seguro (somente leitura) a projetos frontend
 │       ├── project_write.py        # Edição controlada, diff, autocorreção (<=2) e rollback
-│       └── preview_server.py       # Servidor HTTP local seguro (127.0.0.1:8100-8199)
+│       ├── preview_server.py       # Servidor HTTP local seguro (127.0.0.1:8100-8199)
+│       └── research_registry.py    # Rastreabilidade de referências e proteção SSRF
 ├── demo_frontend/                  # Projeto frontend descartável para demonstração integrada
 ├── tests/
 │   ├── test_agent.py               # Testes simulados (offline) e reais (integration)

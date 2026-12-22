@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 import httpx
 from ddgs import DDGS
 
+from .research_registry import is_safe_public_url
+
 logger = logging.getLogger("alpha_design_agent.web_search")
 
 MAX_SEARCH_CALLS_PER_SESSION = 6
@@ -33,15 +35,17 @@ def _normalize_url(url: str) -> str:
 
 
 def _validate_url(url: str, timeout: float = 4.0) -> bool:
-    """Verifica rapidamente se a URL responde (HTTP < 400)."""
-    if not url or not url.startswith(("http://", "https://")):
+    """Verifica rapidamente se a URL e publica, segura e responde (HTTP < 400)."""
+    safe, _ = is_safe_public_url(url, allow_local_preview=False)
+    if not safe:
         return False
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
             resp = client.head(url)
             if resp.status_code == 405:
                 resp = client.get(url)
-            return resp.status_code < 400
+            final_safe, _ = is_safe_public_url(str(resp.url), allow_local_preview=False)
+            return final_safe and resp.status_code < 400
     except Exception:
         return False
 
