@@ -1,6 +1,7 @@
 """Ferramentas do Alpha Design Agent."""
 
 from .browser_playwright import inspect_page_with_playwright, reset_browser_limits
+from .preview_server import start_local_preview, stop_local_preview
 from .project_access import (
     inspect_project_stack,
     list_project_structure,
@@ -8,24 +9,44 @@ from .project_access import (
     reset_project_access_limits,
     search_project_code,
 )
+from .project_write import (
+    list_writable_files,
+    read_writable_file,
+    reset_write_state,
+    rollback_frontend_changes,
+    write_frontend_file,
+)
+from .skills_loader import inject_skill_context_callback, load_knowledge, load_skill
 from .vision_analysis import (
     analyze_screenshot,
     inject_pending_images_callback,
     reset_vision_limits,
+    verify_visual_evidence_callback,
 )
 from .web_search import reset_search_state, search_web_references
 
 __all__ = [
     "analyze_screenshot",
     "inject_pending_images_callback",
+    "inject_skill_context_callback",
     "inspect_page_with_playwright",
     "inspect_project_stack",
     "list_project_structure",
+    "list_writable_files",
+    "load_knowledge",
+    "load_skill",
     "read_project_file",
+    "read_writable_file",
     "reset_browser_limits",
     "reset_project_access_limits",
     "reset_search_state",
     "reset_vision_limits",
+    "reset_write_state",
+    "rollback_frontend_changes",
     "search_project_code",
     "search_web_references",
+    "start_local_preview",
+    "stop_local_preview",
+    "verify_visual_evidence_callback",
+    "write_frontend_file",
 ]

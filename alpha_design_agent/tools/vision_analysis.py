@@ -18,6 +18,27 @@ ALLOWED_SCREENSHOT_DIR = Path("artifacts/screenshots").resolve()
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_ANALYZE_CALLS_PER_SESSION = 6
 PENDING_IMAGES_STATE_KEY = "pending_visual_images"
+INJECTED_IMAGES_STATE_KEY = "injected_visual_images"
+VISUAL_REQUIRED_STATE_KEY = "visual_inspection_required"
+_VISUAL_CLAIM_TOKENS = (
+    "na screenshot",
+    "na imagem",
+    "pela imagem",
+    "observando a screenshot",
+    "observando a imagem",
+)
+_VISUAL_LIMITATION_TOKENS = (
+    "sem screenshot",
+    "sem imagem",
+    "nao foi possivel verificar",
+    "não foi possível verificar",
+    "nao houve inspecao visual",
+    "não houve inspeção visual",
+    "analise estatica",
+    "análise estática",
+    "somente codigo",
+    "somente código",
+)
 
 _analyze_call_count = 0
 
@@ -71,6 +92,8 @@ async def analyze_screenshot(
 
     loaded: list[dict[str, Any]] = []
     pending_payloads: list[dict[str, str]] = []
+    artifact_errors: list[str] = []
+    artifacts_saved = 0
 
     for raw_path in image_paths[:4]:
         try:
@@ -83,30 +106,65 @@ async def analyze_screenshot(
         if resolved.suffix.lower() == ".webp":
             mime = "image/webp"
 
+        artifact_saved = False
+        artifact_version: int | None = None
+        artifact_error: str | None = None
         if tool_context is not None:
             part = genai_types.Part.from_bytes(data=data, mime_type=mime)
             try:
-                await tool_context.save_artifact(filename=resolved.name, artifact=part)
+                artifact_version = await tool_context.save_artifact(
+                    filename=resolved.name, artifact=part
+                )
+                artifact_saved = True
+                artifacts_saved += 1
             except Exception as exc:
-                logger.debug("save_artifact opcional falhou para %s: %s", resolved.name, exc)
+                artifact_error = str(exc)
+                artifact_errors.append(f"{resolved.name}: {artifact_error}")
+                logger.warning("Falha ao salvar artefato %s: %s", resolved.name, exc)
 
         pending_payloads.append({"path": str(resolved), "mime_type": mime})
-        loaded.append({"filename": resolved.name, "bytes": len(data), "mime_type": mime})
+        loaded.append(
+            {
+                "filename": resolved.name,
+                "bytes": len(data),
+                "mime_type": mime,
+                "file_validated": True,
+                "artifact_saved": artifact_saved,
+                "artifact_version": artifact_version,
+                "artifact_error": artifact_error,
+            }
+        )
 
+    queued_for_gemini = False
     if tool_context is not None:
         tool_context.state[PENDING_IMAGES_STATE_KEY] = pending_payloads
+        queued_for_gemini = True
 
-    return {
+    result: dict[str, Any] = {
         "status": "success",
         "mode": "comparison" if len(loaded) > 1 else "single",
         "analysis_focus": analysis_focus,
         "images_loaded": loaded,
+        "queued_for_gemini": queued_for_gemini,
+        "artifacts_saved_count": artifacts_saved,
+        "artifact_errors": artifact_errors,
         "instruction": (
-            "As imagens binarias foram anexadas a esta requisicao. "
+            "As imagens foram enfileiradas para injecao na entrada do Gemini. "
             "Realize analise visual real (cores, tipografia, espacamentos, hierarquia, "
             "proporcoes, composicao e estetica), diferenciando-a da estrutura HTML."
         ),
     }
+    if artifacts_saved > 0:
+        result["artifact_panel_hint"] = (
+            "Screenshot salva como artefato ADK. No ADK Web, abra o painel 'Artifacts' para visualizar."
+        )
+    if not queued_for_gemini:
+        result["warning"] = "tool_context ausente; bytes nao foram enfileirados para o Gemini."
+    return result
+
+
+def _get_invocation_id(ctx: CallbackContext) -> str:
+    return str(getattr(ctx, "invocation_id", None) or "default")
 
 
 def inject_pending_images_callback(
@@ -117,6 +175,8 @@ def inject_pending_images_callback(
     if not pending:
         return None
     callback_context.state[PENDING_IMAGES_STATE_KEY] = []
+    inv_id = _get_invocation_id(callback_context)
+    callback_context.state[VISUAL_REQUIRED_STATE_KEY] = inv_id
 
     parts: list[genai_types.Part] = [
         genai_types.Part(
@@ -126,6 +186,7 @@ def inject_pending_images_callback(
             )
         )
     ]
+    injected_names: list[str] = []
     for item in pending:
         img_path = Path(item["path"])
         if img_path.is_file() and img_path.resolve().is_relative_to(ALLOWED_SCREENSHOT_DIR):
@@ -135,8 +196,65 @@ def inject_pending_images_callback(
                     mime_type=item["mime_type"],
                 )
             )
+            injected_names.append(img_path.name)
 
     if len(parts) > 1:
         llm_request.contents.append(genai_types.Content(role="user", parts=parts))
+        callback_context.state[INJECTED_IMAGES_STATE_KEY] = {
+            "invocation_id": inv_id,
+            "files": injected_names,
+        }
+
+    return None
+
+
+def verify_visual_evidence_callback(
+    callback_context: CallbackContext, llm_response: LlmResponse
+) -> Optional[LlmResponse]:
+    """Bloqueia respostas visuais sem evidencia injetada na tarefa atual."""
+    if not llm_response.content or not llm_response.content.parts:
+        return None
+
+    # Chamadas de ferramentas intermediarias nao devem ser bloqueadas.
+    if any(getattr(p, "function_call", None) is not None for p in llm_response.content.parts):
+        return None
+
+    inv_id = _get_invocation_id(callback_context)
+    injected_record = callback_context.state.get(INJECTED_IMAGES_STATE_KEY)
+    has_valid_evidence = (
+        isinstance(injected_record, dict)
+        and injected_record.get("invocation_id") == inv_id
+        and bool(injected_record.get("files"))
+    )
+    if has_valid_evidence:
+        return None
+
+    visual_required = callback_context.state.get(VISUAL_REQUIRED_STATE_KEY) == inv_id
+    text_parts = [p.text for p in llm_response.content.parts if getattr(p, "text", None)]
+    full_text = "\n".join(text_parts).lower()
+    segments = [seg.strip() for seg in full_text.replace("\n", ".").split(".") if seg.strip()]
+    claims_visual = any(
+        any(token in seg for token in _VISUAL_CLAIM_TOKENS)
+        and not any(lim in seg for lim in _VISUAL_LIMITATION_TOKENS)
+        for seg in segments
+    )
+
+    if visual_required or claims_visual:
+        return LlmResponse(
+            content=genai_types.Content(
+                role="model",
+                parts=[
+                    genai_types.Part(
+                        text=(
+                            "[BLOQUEIO DE CONFIABILIDADE VISUAL] Nao foi possivel confirmar "
+                            "a injecao dos bytes da screenshot nesta tarefa. A analise visual "
+                            "foi bloqueada para evitar afirmacoes sem evidencia verificada. "
+                            "Execute 'analyze_screenshot' com um arquivo valido ou limite a "
+                            "analise ao codigo/DOM."
+                        )
+                    )
+                ],
+            )
+        )
 
     return None
