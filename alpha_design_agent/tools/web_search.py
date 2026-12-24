@@ -14,6 +14,7 @@ from .research_registry import (
     auto_register_search_results,
     consume_session_quota,
     is_safe_public_url,
+    record_operation,
 )
 
 logger = logging.getLogger("alpha_design_agent.web_search")
@@ -76,6 +77,8 @@ def search_web_references(
     if cache_key in _search_cache:
         cached = dict(_search_cache[cache_key])
         cached["cached"] = True
+        cached["cache_scope"] = "process_cache"
+        record_operation(tool_context, "search_web_references", "success", cached=True)
         return cached
 
     global _search_call_count

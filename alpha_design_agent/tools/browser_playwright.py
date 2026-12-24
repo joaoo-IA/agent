@@ -16,6 +16,7 @@ from .research_registry import (
     auto_register_page_access,
     consume_session_quota,
     is_safe_public_url,
+    record_operation,
 )
 
 logger = logging.getLogger("alpha_design_agent.playwright")
@@ -131,7 +132,12 @@ async def inspect_page_with_playwright(
                     linksCount: document.querySelectorAll('a').length,
                     bodyTextLength: (document.body?.innerText || '').trim().length,
                     visibleElements: document.body ? Array.from(document.body.children).filter(el => el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE').length : 0,
-                    bodyTextPreview: (document.body?.innerText || '').slice(0, 1200)
+                    bodyTextPreview: (document.querySelector('main, article')?.innerText || document.body?.innerText || '').slice(0, 4000),
+                    metaInfo: {
+                        author: document.querySelector('meta[name="author"], meta[property="article:author"]')?.getAttribute('content') || null,
+                        publishedAt: document.querySelector('meta[property="article:published_time"], meta[name="date"], meta[name="publish-date"]')?.getAttribute('content') || null,
+                        description: document.querySelector('meta[name="description"], meta[property="og:description"]')?.getAttribute('content') || null
+                    }
                 })"""
             )
             title = await page.title()
@@ -163,6 +169,14 @@ async def inspect_page_with_playwright(
                     render_healthy = False
 
             auto_register_page_access(final_url, vp_key, screenshot_path, render_healthy, tool_context)
+            record_operation(
+                tool_context,
+                "inspect_page_with_playwright",
+                "success" if render_healthy else "render_error",
+                requested_url=url,
+                final_url=final_url,
+                error="; ".join(render_issues) if render_issues else None,
+            )
 
             return {
                 "status": "success" if render_healthy else "render_error",
@@ -175,6 +189,7 @@ async def inspect_page_with_playwright(
                 "url": final_url,
                 "viewport": vp,
                 "screenshot_path": screenshot_path,
+                "meta_info": metrics.get("metaInfo"),
                 "layout_metrics": {
                     "innerWidth": metrics["innerWidth"],
                     "scrollWidth": metrics["scrollWidth"],

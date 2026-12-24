@@ -20,6 +20,7 @@ RESEARCH_BUDGET_MAX_QUERIES = 2
 RESEARCH_BUDGET_MAX_REFS = 3
 RESEARCH_STATE_KEY = "research_references"
 RESEARCH_REQUIRED_KEY = "research_required_invocation"
+OPERATIONS_STATE_KEY = "operational_ledger"
 
 VALID_STATES = {"found_in_search", "page_accessed", "visually_analyzed", "access_failed"}
 
@@ -213,6 +214,60 @@ def mark_visual_analyzed_by_screenshots(
         state[RESEARCH_STATE_KEY] = refs
 
 
+def record_operation(
+    tool_context: Optional[ToolContext],
+    tool_name: str,
+    status: str,
+    requested_url: str | None = None,
+    final_url: str | None = None,
+    error: str | None = None,
+    cached: bool = False,
+) -> None:
+    """Registra operacao real executada na sessao para rastreabilidade."""
+    if tool_context is None:
+        return
+    inv_id = str(getattr(tool_context, "invocation_id", None) or "default")
+    ledger = list(tool_context.state.get(OPERATIONS_STATE_KEY) or [])
+    ledger.append(
+        {
+            "seq": len(ledger) + 1,
+            "invocation_id": inv_id,
+            "tool": tool_name,
+            "status": status,
+            "requested_url": requested_url,
+            "final_url": final_url,
+            "error": error,
+            "cached": cached,
+        }
+    )
+    tool_context.state[OPERATIONS_STATE_KEY] = ledger[-50:]
+
+
+def get_operational_summary(
+    state: dict[str, Any],
+    invocation_id: str | None = None,
+) -> dict[str, Any]:
+    """Consolida operacoes, referencias (atuais vs historicas) e cotas do estado."""
+    inv_id = str(invocation_id or "default")
+    ledger = list(state.get(OPERATIONS_STATE_KEY) or [])
+    refs = dict(state.get(RESEARCH_STATE_KEY) or {})
+    current_refs = [r for r in refs.values() if r.get("invocation_id") == inv_id]
+    historical_refs = [r for r in refs.values() if r.get("invocation_id") != inv_id]
+    quotas = {
+        "search_used": state.get("quota_search_calls", "indisponivel"),
+        "browser_used": state.get("quota_browser_calls", "indisponivel"),
+        "vision_used": state.get("quota_vision_calls", "indisponivel"),
+    }
+    return {
+        "invocation_id": inv_id,
+        "operations_total": len(ledger),
+        "operations_current_task": [op for op in ledger if op.get("invocation_id") == inv_id],
+        "current_references": current_refs,
+        "historical_references": historical_refs,
+        "quotas": quotas,
+    }
+
+
 def verify_research_evidence_callback(
     callback_context: CallbackContext, llm_response: LlmResponse
 ) -> Optional[LlmResponse]:
@@ -228,34 +283,74 @@ def verify_research_evidence_callback(
     low = full_text.lower()
 
     warnings: list[str] = []
+    refs = callback_context.state.get(RESEARCH_STATE_KEY) or {}
+    investigated = [
+        r for r in refs.values()
+        if r.get("invocation_id") == inv_id
+        and r.get("state") in {"page_accessed", "visually_analyzed"}
+    ]
+    failed_refs = [
+        r for r in refs.values()
+        if r.get("invocation_id") == inv_id and r.get("state") == "access_failed"
+    ]
 
-    # 1. Metricas percentuais sem URL e sem classificacao como hipotese
-    has_percent = bool(re.search(r"\b\d+(?:[.,]\d+)?\s*%", full_text))
-    has_url = bool(re.search(r"https?://\S+", full_text))
-    has_hypothesis_marker = any(
-        tok in low for tok in ("hipotese", "hipótese", "estimativa", "nao verificado", "não verificado")
+    # 1. Metricas percentuais ou monetarias sem evidencia acessada e sem marcador de hipotese
+    has_quant_claim = bool(
+        re.search(r"\b\d+(?:[.,]\d+)?\s*%", full_text)
+        or re.search(r"(?:US\$|R\$)\s*\d+", full_text)
     )
-    if has_percent and not has_url and not has_hypothesis_marker:
+    has_hypothesis_marker = any(
+        tok in low
+        for tok in (
+            "hipotese",
+            "hipótese",
+            "estimativa",
+            "nao verificado",
+            "não verificado",
+            "inferencia",
+            "inferência",
+        )
+    )
+    if has_quant_claim and not investigated and not has_hypothesis_marker:
         warnings.append(
-            "[AVISO DE MÉTRICA SEM FONTE] Percentuais apresentados sem URL identificável; "
-            "considere-os hipóteses não verificadas."
+            "[AVISO DE MÉTRICA SEM FONTE] Afirmações quantitativas apresentadas sem "
+            "evidência de fonte efetivamente acessada; considere-as hipóteses não verificadas."
         )
 
-    # 2. Pesquisa exigida sem nenhuma referencia efetivamente acessada
-    if callback_context.state.get(RESEARCH_REQUIRED_KEY) == inv_id:
-        refs = callback_context.state.get(RESEARCH_STATE_KEY) or {}
-        investigated = [
-            r for r in refs.values()
-            if r.get("invocation_id") == inv_id
-            and r.get("state") in {"page_accessed", "visually_analyzed"}
-        ]
-        honest_partial = any(
-            tok in low for tok in ("parcial", "nao foi possivel", "não foi possível", "falha de acesso", "limitacao", "limitação")
+    # 2. Pesquisa exigida sem nenhuma referencia efetivamente acessada ou conclusao contraditoria
+    claims_complete = any(
+        tok in low
+        for tok in (
+            "investigacao completa",
+            "investigação completa",
+            "sucesso completo",
+            "cumprimento integral",
+            "concluido com sucesso",
+            "concluído com sucesso",
         )
+    )
+    honest_partial = any(
+        tok in low
+        for tok in (
+            "parcial",
+            "inconclusivo",
+            "nao foi possivel",
+            "não foi possível",
+            "falha de acesso",
+            "limitacao",
+            "limitação",
+        )
+    )
+    if callback_context.state.get(RESEARCH_REQUIRED_KEY) == inv_id:
         if not investigated and not honest_partial:
             warnings.append(
                 "[AVISO DE PESQUISA SEM EVIDÊNCIA] Nenhuma referência externa foi efetivamente "
                 "acessada nesta tarefa; resultados de busca isolados não comprovam inspeção."
+            )
+        elif claims_complete and (not investigated or failed_refs) and not honest_partial:
+            warnings.append(
+                "[AVISO DE CONCLUSÃO CONTRADITÓRIA] A resposta declara conclusão completa, "
+                "mas há referências não acessadas ou com falha nesta tarefa (classificação esperada: PARCIAL)."
             )
 
     if warnings:
