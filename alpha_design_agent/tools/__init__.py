@@ -2,6 +2,11 @@
 
 from .browser_playwright import inspect_page_with_playwright, reset_browser_limits
 from .document_reader import fetch_page_content, reset_document_limits
+from .investigation_state import (
+    get_or_init_investigation,
+    record_investigation_operation,
+    transition_investigation_state,
+)
 from .preview_server import start_local_preview, stop_local_preview
 from .project_access import (
     inspect_project_stack,

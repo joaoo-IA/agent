@@ -14,6 +14,13 @@ from google.adk.models.llm_response import LlmResponse
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types as genai_types
 
+from .investigation_state import (
+    MAX_RECOVERY_ATTEMPTS,
+    get_or_init_investigation,
+    record_investigation_operation,
+    transition_investigation_state,
+)
+
 PREVIEW_PORT_MIN = 8100
 PREVIEW_PORT_MAX = 8199
 RESEARCH_BUDGET_MAX_QUERIES = 2
@@ -236,6 +243,11 @@ def auto_register_document_access(
         entry["state"] = "document_extracted"
     refs[key] = entry
     tool_context.state[RESEARCH_STATE_KEY] = refs
+    record_investigation_operation(
+        tool_context,
+        "fetch_page_content",
+        evidence_id=entry["ref_id"] if success else "",
+    )
 
 
 def mark_visual_analyzed_by_screenshots(
@@ -287,6 +299,7 @@ def verify_research_evidence_callback(
 
     # 2. Pesquisa exigida sem nenhuma referencia efetivamente acessada
     if callback_context.state.get(RESEARCH_REQUIRED_KEY) == inv_id:
+        inv = get_or_init_investigation(callback_context.state, inv_id)
         refs = callback_context.state.get(RESEARCH_STATE_KEY) or {}
         investigated = [
             r for r in refs.values()
@@ -297,6 +310,21 @@ def verify_research_evidence_callback(
             tok in low for tok in ("parcial", "nao foi possivel", "não foi possível", "falha de acesso", "limitacao", "limitação")
         )
         if not investigated and not honest_partial:
+            if inv["recovery_attempts"] < MAX_RECOVERY_ATTEMPTS:
+                inv["recovery_attempts"] += 1
+                transition_investigation_state(
+                    callback_context.state,
+                    inv_id,
+                    "APROFUNDANDO",
+                    gap="Nenhuma fonte externa lida ou acessada.",
+                )
+            else:
+                transition_investigation_state(
+                    callback_context.state,
+                    inv_id,
+                    "BLOQUEADO",
+                    gap="Orcamento de recuperacao esgotado sem leitura real.",
+                )
             return LlmResponse(
                 content=genai_types.Content(
                     role="model",
@@ -312,6 +340,11 @@ def verify_research_evidence_callback(
                     ],
                 )
             )
+        transition_investigation_state(
+            callback_context.state,
+            inv_id,
+            "PARCIAL" if (honest_partial and not investigated) else "CONCLUIDO",
+        )
 
     if warnings:
         llm_response.content.parts.append(genai_types.Part(text="\n\n" + "\n".join(warnings)))

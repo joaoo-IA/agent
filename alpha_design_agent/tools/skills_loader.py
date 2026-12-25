@@ -97,7 +97,26 @@ _FRONTEND_TOOLS = {
     "get_uiux_audit_checklist",
 }
 _AUDIT_ACTIONS = ("auditoria", "audite", "analise", "avalie", "revisao", "revisão", "diagnostico", "diagnóstico")
-_FRONTEND_TARGETS = ("hero", "ui", "ux", "frontend", "componente", "layout", "pagina", "página", "interface", ".jsx", ".tsx", ".css", ".html")
+_AUDIT_TARGETS = (
+    "hero",
+    "ui",
+    "ux",
+    "frontend",
+    "componente",
+    "layout",
+    "pagina",
+    "página",
+    "interface",
+    ".jsx",
+    ".tsx",
+    ".css",
+    ".html",
+    "reserva",
+    "projeto",
+    "stack",
+    "codigo",
+    "código",
+)
 
 
 def load_skill(
@@ -169,7 +188,7 @@ def _should_activate_auditoria_frontend(llm_request: LlmRequest) -> bool:
 
     combined = "\n".join(user_texts)
     has_action = any(a in combined for a in _AUDIT_ACTIONS)
-    has_target = any(t in combined for t in _FRONTEND_TARGETS)
+    has_target = any(t in combined for t in _AUDIT_TARGETS)
     return has_action and has_target
 
 
