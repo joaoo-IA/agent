@@ -340,6 +340,29 @@ def verify_research_evidence_callback(
                     ],
                 )
             )
+        is_comparative = any(tok in inv.get("objective", "").lower() for tok in ("compar", "duas fontes", "diferencas", "diferenças"))
+        if is_comparative and len(investigated) < 2 and not honest_partial:
+            transition_investigation_state(
+                callback_context.state,
+                inv_id,
+                "APROFUNDANDO",
+                gap="Comparacao exige ao menos 2 fontes investigadas.",
+            )
+            return LlmResponse(
+                content=genai_types.Content(
+                    role="model",
+                    parts=[
+                        genai_types.Part(
+                            text=(
+                                "[BLOQUEIO DE SUFICIÊNCIA COMPARATIVA] A tarefa exige comparacao "
+                                "entre fontes, mas apenas 1 fonte foi efetivamente investigada. "
+                                "Investigue uma segunda fonte ou entregue como resultado parcial."
+                            )
+                        )
+                    ],
+                )
+            )
+
         transition_investigation_state(
             callback_context.state,
             inv_id,

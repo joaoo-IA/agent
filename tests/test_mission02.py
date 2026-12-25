@@ -88,3 +88,26 @@ def test_3_gap_recovery_to_blocked_and_honest_partial() -> None:
     )
     assert verify_research_evidence_callback(ctx, resp_partial) is None
     assert ctx.state["investigation_state"]["status"] == "PARCIAL"
+
+
+def test_4_comparative_sufficiency_requires_two_sources() -> None:
+    """Comparacao com apenas 1 fonte investigada e bloqueada por insuficiencia comparativa."""
+    class Ctx:
+        def __init__(self, inv: str) -> None:
+            self.state: dict = {
+                "research_required_invocation": inv,
+                "research_references": {
+                    "https://example.com/a": {"invocation_id": inv, "state": "document_extracted"}
+                },
+            }
+            self.invocation_id = inv
+
+    ctx = Ctx("inv-comp-1")
+    get_or_init_investigation(ctx.state, "inv-comp-1", objective="Compare duas fontes de agendamento")
+    resp = LlmResponse(
+        content=genai_types.Content(role="model", parts=[genai_types.Part(text="Comparando as fontes...")])
+    )
+    blocked = verify_research_evidence_callback(ctx, resp)
+    assert blocked is not None
+    assert "BLOQUEIO DE SUFICIÊNCIA COMPARATIVA" in blocked.content.parts[0].text
+    assert ctx.state["investigation_state"]["status"] == "APROFUNDANDO"

@@ -1,7 +1,10 @@
 # Matriz de Aproveitamento Metodológico — Alpha Design Agent
 
 > **Nota:** Este documento é referência de engenharia (não carregado no system prompt).
-> **Fontes:** `alpha_design_agent/Agente_Antigravity_Documento_Mestre.md` (AP-001–019). *Obs.: Os documentos "Da resposta genérica à competência verificável" e "Suplemento AP-021A" não estão disponíveis localmente no repositório.*
+> **Fontes consultadas:**
+> 1. `alpha_design_agent/Agente_Antigravity_Documento_Mestre.md` (AP-001–019)
+> 2. `docs/Da_Resposta_Generica_a_Competencia_Verificavel.md` (v1.0, 24/12/2026)
+> 3. `docs/AP-021A_Engenharia_IA_Alpha_Design_Agent.md` (25/12/2026)
 
 | ID | Princípio Estudado | Estado Atual | Implementação / Evidência | Limitações / Decisão |
 |---|---|---|---|---|
