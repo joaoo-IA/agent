@@ -21,7 +21,14 @@ RESEARCH_BUDGET_MAX_REFS = 3
 RESEARCH_STATE_KEY = "research_references"
 RESEARCH_REQUIRED_KEY = "research_required_invocation"
 
-VALID_STATES = {"found_in_search", "page_accessed", "visually_analyzed", "access_failed"}
+VALID_STATES = {
+    "found_in_search",
+    "page_accessed",
+    "document_extracted",
+    "document_partial",
+    "visually_analyzed",
+    "access_failed",
+}
 
 
 def is_safe_public_url(url: str, allow_local_preview: bool = False) -> tuple[bool, str]:
@@ -194,6 +201,43 @@ def auto_register_page_access(
     tool_context.state[RESEARCH_STATE_KEY] = refs
 
 
+def auto_register_document_access(
+    requested_url: str,
+    final_url: str,
+    content_hash: str,
+    sections_count: int,
+    success: bool,
+    truncated: bool,
+    error_reason: str,
+    tool_context: Optional[ToolContext],
+) -> None:
+    """Registra evidencia documental apos fetch_page_content."""
+    if tool_context is None:
+        return
+    inv_id = str(getattr(tool_context, "invocation_id", None) or "default")
+    refs = dict(tool_context.state.get(RESEARCH_STATE_KEY) or {})
+    key = requested_url
+    entry = dict(refs.get(key) or {
+        "ref_id": f"REF-{len(refs) + 1:02d}",
+        "product_name": urlparse(final_url).netloc or final_url,
+        "url": final_url,
+        "queried_at": date.today().isoformat(),
+    })
+    entry["invocation_id"] = inv_id
+    entry["operation"] = "fetch_page_content"
+    entry["content_hash"] = content_hash
+    entry["sections_count"] = sections_count
+    entry["limitations"] = error_reason or ("conteudo_truncado" if truncated else "")
+    if not success:
+        entry["state"] = "access_failed"
+    elif truncated:
+        entry["state"] = "document_partial"
+    else:
+        entry["state"] = "document_extracted"
+    refs[key] = entry
+    tool_context.state[RESEARCH_STATE_KEY] = refs
+
+
 def mark_visual_analyzed_by_screenshots(
     screenshot_paths: list[str],
     state: dict[str, Any],
@@ -247,15 +291,26 @@ def verify_research_evidence_callback(
         investigated = [
             r for r in refs.values()
             if r.get("invocation_id") == inv_id
-            and r.get("state") in {"page_accessed", "visually_analyzed"}
+            and r.get("state") in {"page_accessed", "document_extracted", "document_partial", "visually_analyzed"}
         ]
         honest_partial = any(
             tok in low for tok in ("parcial", "nao foi possivel", "não foi possível", "falha de acesso", "limitacao", "limitação")
         )
         if not investigated and not honest_partial:
-            warnings.append(
-                "[AVISO DE PESQUISA SEM EVIDÊNCIA] Nenhuma referência externa foi efetivamente "
-                "acessada nesta tarefa; resultados de busca isolados não comprovam inspeção."
+            return LlmResponse(
+                content=genai_types.Content(
+                    role="model",
+                    parts=[
+                        genai_types.Part(
+                            text=(
+                                "[BLOQUEIO DE PESQUISA INCOMPLETA] Nenhuma fonte externa foi "
+                                "efetivamente lida ou acessada nesta tarefa (apenas resultados de busca). "
+                                "Use 'fetch_page_content' ou 'inspect_page_with_playwright' antes de concluir, "
+                                "ou entregue explicitamente como resultado parcial."
+                            )
+                        )
+                    ],
+                )
             )
 
     if warnings:
