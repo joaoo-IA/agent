@@ -74,10 +74,14 @@ def test_3_gap_recovery_to_blocked_and_honest_partial() -> None:
 
     b1 = verify_research_evidence_callback(ctx, resp)
     assert b1 is not None
+    assert b1.content.parts[0].function_call is not None
+    assert b1.content.parts[0].function_call.name == "fetch_page_content"
+    assert b1.content.parts[0].function_call.args["url"] == "https://example.com/ref"
     assert ctx.state["investigation_state"]["status"] == "APROFUNDANDO"
 
     b2 = verify_research_evidence_callback(ctx, resp)
     assert b2 is not None
+    assert "BLOQUEIO DE PESQUISA INCOMPLETA" in b2.content.parts[0].text
     assert ctx.state["investigation_state"]["status"] == "BLOQUEADO"
 
     resp_partial = LlmResponse(

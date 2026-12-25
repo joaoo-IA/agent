@@ -310,21 +310,41 @@ def verify_research_evidence_callback(
             tok in low for tok in ("parcial", "nao foi possivel", "não foi possível", "falha de acesso", "limitacao", "limitação")
         )
         if not investigated and not honest_partial:
-            if inv["recovery_attempts"] < MAX_RECOVERY_ATTEMPTS:
+            candidates = [
+                r.get("url")
+                for r in refs.values()
+                if r.get("invocation_id") == inv_id
+                and r.get("state") == "found_in_search"
+                and r.get("url")
+            ]
+            if inv["recovery_attempts"] < MAX_RECOVERY_ATTEMPTS and candidates:
                 inv["recovery_attempts"] += 1
                 transition_investigation_state(
                     callback_context.state,
                     inv_id,
                     "APROFUNDANDO",
-                    gap="Nenhuma fonte externa lida ou acessada.",
+                    gap="Recuperacao automatica: leitura documental forcada pelo harness.",
                 )
-            else:
-                transition_investigation_state(
-                    callback_context.state,
-                    inv_id,
-                    "BLOQUEADO",
-                    gap="Orcamento de recuperacao esgotado sem leitura real.",
+                return LlmResponse(
+                    content=genai_types.Content(
+                        role="model",
+                        parts=[
+                            genai_types.Part(
+                                function_call=genai_types.FunctionCall(
+                                    name="fetch_page_content",
+                                    args={"url": candidates[0]},
+                                )
+                            )
+                        ],
+                    )
                 )
+
+            transition_investigation_state(
+                callback_context.state,
+                inv_id,
+                "BLOQUEADO",
+                gap="Orcamento de recuperacao esgotado sem leitura real.",
+            )
             return LlmResponse(
                 content=genai_types.Content(
                     role="model",
