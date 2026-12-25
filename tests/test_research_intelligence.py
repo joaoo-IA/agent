@@ -164,8 +164,15 @@ def test_7_research_verification_callback_metrics_and_honest_partial() -> None:
     checked = verify_research_evidence_callback(ctx, resp_bad)
     assert checked is not None
     txt = checked.content.parts[-1].text
-    assert "AVISO DE MÉTRICA SEM FONTE" in txt
-    assert "AVISO DE PESQUISA SEM EVIDÊNCIA" in txt
+    assert "BLOQUEIO DE PESQUISA INCOMPLETA" in txt
+
+    # Com referencia acessada, metrica sem URL ainda recebe aviso
+    ctx.state["research_references"] = {
+        "https://example.com/a": {"invocation_id": "inv-ver-1", "state": "document_extracted"}
+    }
+    checked_metric = verify_research_evidence_callback(ctx, resp_bad)
+    assert checked_metric is not None
+    assert "AVISO DE MÉTRICA SEM FONTE" in checked_metric.content.parts[-1].text
 
     resp_honest = LlmResponse(
         content=genai_types.Content(

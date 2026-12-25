@@ -14,6 +14,13 @@ from google.adk.models.llm_response import LlmResponse
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types as genai_types
 
+from .investigation_state import (
+    MAX_RECOVERY_ATTEMPTS,
+    get_or_init_investigation,
+    record_investigation_operation,
+    transition_investigation_state,
+)
+
 PREVIEW_PORT_MIN = 8100
 PREVIEW_PORT_MAX = 8199
 RESEARCH_BUDGET_MAX_QUERIES = 2
@@ -21,7 +28,14 @@ RESEARCH_BUDGET_MAX_REFS = 3
 RESEARCH_STATE_KEY = "research_references"
 RESEARCH_REQUIRED_KEY = "research_required_invocation"
 
-VALID_STATES = {"found_in_search", "page_accessed", "visually_analyzed", "access_failed"}
+VALID_STATES = {
+    "found_in_search",
+    "page_accessed",
+    "document_extracted",
+    "document_partial",
+    "visually_analyzed",
+    "access_failed",
+}
 
 
 def is_safe_public_url(url: str, allow_local_preview: bool = False) -> tuple[bool, str]:
@@ -194,6 +208,48 @@ def auto_register_page_access(
     tool_context.state[RESEARCH_STATE_KEY] = refs
 
 
+def auto_register_document_access(
+    requested_url: str,
+    final_url: str,
+    content_hash: str,
+    sections_count: int,
+    success: bool,
+    truncated: bool,
+    error_reason: str,
+    tool_context: Optional[ToolContext],
+) -> None:
+    """Registra evidencia documental apos fetch_page_content."""
+    if tool_context is None:
+        return
+    inv_id = str(getattr(tool_context, "invocation_id", None) or "default")
+    refs = dict(tool_context.state.get(RESEARCH_STATE_KEY) or {})
+    key = requested_url
+    entry = dict(refs.get(key) or {
+        "ref_id": f"REF-{len(refs) + 1:02d}",
+        "product_name": urlparse(final_url).netloc or final_url,
+        "url": final_url,
+        "queried_at": date.today().isoformat(),
+    })
+    entry["invocation_id"] = inv_id
+    entry["operation"] = "fetch_page_content"
+    entry["content_hash"] = content_hash
+    entry["sections_count"] = sections_count
+    entry["limitations"] = error_reason or ("conteudo_truncado" if truncated else "")
+    if not success:
+        entry["state"] = "access_failed"
+    elif truncated:
+        entry["state"] = "document_partial"
+    else:
+        entry["state"] = "document_extracted"
+    refs[key] = entry
+    tool_context.state[RESEARCH_STATE_KEY] = refs
+    record_investigation_operation(
+        tool_context,
+        "fetch_page_content",
+        evidence_id=entry["ref_id"] if success else "",
+    )
+
+
 def mark_visual_analyzed_by_screenshots(
     screenshot_paths: list[str],
     state: dict[str, Any],
@@ -243,20 +299,121 @@ def verify_research_evidence_callback(
 
     # 2. Pesquisa exigida sem nenhuma referencia efetivamente acessada
     if callback_context.state.get(RESEARCH_REQUIRED_KEY) == inv_id:
+        inv = get_or_init_investigation(callback_context.state, inv_id)
         refs = callback_context.state.get(RESEARCH_STATE_KEY) or {}
         investigated = [
             r for r in refs.values()
             if r.get("invocation_id") == inv_id
-            and r.get("state") in {"page_accessed", "visually_analyzed"}
+            and r.get("state") in {"page_accessed", "document_extracted", "document_partial", "visually_analyzed"}
         ]
         honest_partial = any(
             tok in low for tok in ("parcial", "nao foi possivel", "não foi possível", "falha de acesso", "limitacao", "limitação")
         )
         if not investigated and not honest_partial:
-            warnings.append(
-                "[AVISO DE PESQUISA SEM EVIDÊNCIA] Nenhuma referência externa foi efetivamente "
-                "acessada nesta tarefa; resultados de busca isolados não comprovam inspeção."
+            candidates = [
+                r.get("url")
+                for r in refs.values()
+                if r.get("invocation_id") == inv_id
+                and r.get("state") == "found_in_search"
+                and r.get("url")
+            ]
+            if inv["recovery_attempts"] < MAX_RECOVERY_ATTEMPTS and candidates:
+                inv["recovery_attempts"] += 1
+                transition_investigation_state(
+                    callback_context.state,
+                    inv_id,
+                    "APROFUNDANDO",
+                    gap="Recuperacao automatica: leitura documental executada deterministicamente.",
+                )
+                from .document_reader import fetch_page_content
+
+                doc_res = fetch_page_content(candidates[0], tool_context=callback_context)
+                if doc_res.get("status") == "success":
+                    transition_investigation_state(callback_context.state, inv_id, "CONCLUIDO")
+                    secs = doc_res.get("sections_returned") or []
+                    excerpt = secs[0]["text"][:600] if secs else ""
+                    llm_response.content.parts.append(
+                        genai_types.Part(
+                            text=(
+                                f"\n\n[EVIDÊNCIA DOCUMENTAL RECUPERADA AUTOMATICAMENTE]\n"
+                                f"- Fonte: {doc_res.get('final_url')} (hash: {doc_res.get('content_hash')})\n"
+                                f"- Título: {doc_res.get('title')}\n"
+                                f"- Trecho: {excerpt}"
+                            )
+                        )
+                    )
+                    return llm_response
+
+                transition_investigation_state(
+                    callback_context.state,
+                    inv_id,
+                    "PARCIAL",
+                    gap=f"Falha na recuperacao automatica: {doc_res.get('message', 'erro desconhecido')}",
+                )
+                return LlmResponse(
+                    content=genai_types.Content(
+                        role="model",
+                        parts=[
+                            genai_types.Part(
+                                text=(
+                                    f"[RESULTADO PARCIAL] Tentativa automatica de leitura de {candidates[0]} "
+                                    f"falhou ({doc_res.get('message', 'erro')}). Nenhuma conclusao externa "
+                                    "foi validada."
+                                )
+                            )
+                        ],
+                    )
+                )
+
+            transition_investigation_state(
+                callback_context.state,
+                inv_id,
+                "BLOQUEADO",
+                gap="Orcamento de recuperacao esgotado sem leitura real.",
             )
+            return LlmResponse(
+                content=genai_types.Content(
+                    role="model",
+                    parts=[
+                        genai_types.Part(
+                            text=(
+                                "[BLOQUEIO DE PESQUISA INCOMPLETA] Nenhuma fonte externa foi "
+                                "efetivamente lida ou acessada nesta tarefa (apenas resultados de busca). "
+                                "Use 'fetch_page_content' ou 'inspect_page_with_playwright' antes de concluir, "
+                                "ou entregue explicitamente como resultado parcial."
+                            )
+                        )
+                    ],
+                )
+            )
+        is_comparative = any(tok in inv.get("objective", "").lower() for tok in ("compar", "duas fontes", "diferencas", "diferenças"))
+        if is_comparative and len(investigated) < 2 and not honest_partial:
+            transition_investigation_state(
+                callback_context.state,
+                inv_id,
+                "APROFUNDANDO",
+                gap="Comparacao exige ao menos 2 fontes investigadas.",
+            )
+            return LlmResponse(
+                content=genai_types.Content(
+                    role="model",
+                    parts=[
+                        genai_types.Part(
+                            text=(
+                                "[BLOQUEIO DE SUFICIÊNCIA COMPARATIVA] A tarefa exige comparacao "
+                                "entre fontes, mas apenas 1 fonte foi efetivamente investigada. "
+                                "Investigue uma segunda fonte ou entregue como resultado parcial."
+                            )
+                        )
+                    ],
+                )
+            )
+
+        transition_investigation_state(
+            callback_context.state,
+            inv_id,
+            "PARCIAL" if (honest_partial and not investigated) else "CONCLUIDO",
+        )
 
     if warnings:
         llm_response.content.parts.append(genai_types.Part(text="\n\n" + "\n".join(warnings)))

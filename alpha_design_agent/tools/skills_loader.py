@@ -37,7 +37,57 @@ _RESEARCH_ACTIONS = (
     "investigue",
     "descoberta",
     "compare com outros",
+    "estude",
+    "leia a documentacao",
+    "leia a documentação",
+    "url",
+    "http://",
+    "https://",
 )
+
+_DEV_ACTIONS = (
+    "edite",
+    "alterar",
+    "altere",
+    "implemente",
+    "crie o arquivo",
+    "preview",
+    "rollback",
+    "demo_frontend",
+)
+
+TOOL_PROFILES: dict[str, set[str]] = {
+    "research": {
+        "search_web_references",
+        "fetch_page_content",
+        "record_research_reference",
+        "inspect_page_with_playwright",
+        "analyze_screenshot",
+        "load_skill",
+        "load_knowledge",
+    },
+    "audit": {
+        "get_uiux_audit_checklist",
+        "load_skill",
+        "load_knowledge",
+        "inspect_page_with_playwright",
+        "analyze_screenshot",
+        "list_project_structure",
+        "read_project_file",
+        "search_project_code",
+        "inspect_project_stack",
+    },
+    "dev": {
+        "list_writable_files",
+        "read_writable_file",
+        "write_frontend_file",
+        "rollback_frontend_changes",
+        "start_local_preview",
+        "stop_local_preview",
+        "inspect_page_with_playwright",
+        "analyze_screenshot",
+    },
+}
 
 _FRONTEND_TOOLS = {
     "inspect_page_with_playwright",
@@ -47,7 +97,26 @@ _FRONTEND_TOOLS = {
     "get_uiux_audit_checklist",
 }
 _AUDIT_ACTIONS = ("auditoria", "audite", "analise", "avalie", "revisao", "revisão", "diagnostico", "diagnóstico")
-_FRONTEND_TARGETS = ("hero", "ui", "ux", "frontend", "componente", "layout", "pagina", "página", "interface", ".jsx", ".tsx", ".css", ".html")
+_AUDIT_TARGETS = (
+    "hero",
+    "ui",
+    "ux",
+    "frontend",
+    "componente",
+    "layout",
+    "pagina",
+    "página",
+    "interface",
+    ".jsx",
+    ".tsx",
+    ".css",
+    ".html",
+    "reserva",
+    "projeto",
+    "stack",
+    "codigo",
+    "código",
+)
 
 
 def load_skill(
@@ -119,7 +188,7 @@ def _should_activate_auditoria_frontend(llm_request: LlmRequest) -> bool:
 
     combined = "\n".join(user_texts)
     has_action = any(a in combined for a in _AUDIT_ACTIONS)
-    has_target = any(t in combined for t in _FRONTEND_TARGETS)
+    has_target = any(t in combined for t in _AUDIT_TARGETS)
     return has_action and has_target
 
 
@@ -186,6 +255,59 @@ def inject_skill_context_callback(
             "skills": active_skills,
         }
     return None
+
+
+def select_active_profiles(llm_request: LlmRequest) -> set[str]:
+    """Determina perfis de ferramentas pertinentes ao pedido atual."""
+    profiles: set[str] = set()
+    if _should_activate_pesquisa_referencias(llm_request):
+        profiles.add("research")
+    if _should_activate_auditoria_frontend(llm_request):
+        profiles.add("audit")
+
+    user_texts: list[str] = []
+    for content in getattr(llm_request, "contents", []) or []:
+        for part in getattr(content, "parts", []) or []:
+            text = getattr(part, "text", None)
+            if text and getattr(content, "role", None) == "user" and not text.startswith("[SISTEMA -"):
+                user_texts.append(text.lower())
+    combined = "\n".join(user_texts)
+    if any(tok in combined for tok in _DEV_ACTIONS):
+        profiles.add("dev")
+    return profiles
+
+
+def apply_tool_profile_callback(llm_request: LlmRequest) -> set[str]:
+    """Filtra tools_dict e config.tools no LlmRequest conforme os perfis ativos."""
+    profiles = select_active_profiles(llm_request)
+    if not profiles:
+        # Modo conceitual: remove ferramentas desnecessarias
+        allowed: set[str] = set()
+    else:
+        allowed = set()
+        for p in profiles:
+            allowed.update(TOOL_PROFILES.get(p, set()))
+
+    if getattr(llm_request, "tools_dict", None):
+        llm_request.tools_dict = {
+            name: tool for name, tool in llm_request.tools_dict.items() if name in allowed
+        }
+
+    cfg = getattr(llm_request, "config", None)
+    if cfg is not None and getattr(cfg, "tools", None):
+        filtered_tools = []
+        for tool_obj in cfg.tools:
+            fdecls = getattr(tool_obj, "function_declarations", None)
+            if fdecls is not None:
+                kept = [fd for fd in fdecls if getattr(fd, "name", None) in allowed]
+                if kept:
+                    tool_obj.function_declarations = kept
+                    filtered_tools.append(tool_obj)
+            else:
+                filtered_tools.append(tool_obj)
+        cfg.tools = filtered_tools
+
+    return allowed
 
 
 def load_knowledge(
