@@ -123,10 +123,11 @@ def test_4_incomplete_research_blocked_and_conceptual_allowed() -> None:
     resp = LlmResponse(
         content=genai_types.Content(role="model", parts=[genai_types.Part(text="Concluo que o site usa barra fixa.")])
     )
-    rec = verify_research_evidence_callback(ctx, resp)
+    with patch("alpha_design_agent.tools.document_reader.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.get.side_effect = RuntimeError("timeout")
+        rec = verify_research_evidence_callback(ctx, resp)
     assert rec is not None
-    assert rec.content.parts[0].function_call is not None
-    assert rec.content.parts[0].function_call.name == "fetch_page_content"
+    assert "RESULTADO PARCIAL" in rec.content.parts[0].text
 
     blocked = verify_research_evidence_callback(ctx, resp)
     assert blocked is not None

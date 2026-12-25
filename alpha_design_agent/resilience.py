@@ -20,11 +20,15 @@ RETRYABLE_STATUS_CODES = (429, 500, 503)
 
 
 def _is_retryable_error(exc: Exception) -> bool:
-    """Identifica erros transitorios (429, 500, 503, timeout ou rede)."""
+    """Identifica erros transitorios (429, 500, 503, timeout ou rede). Nunca retenta 400."""
     status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if status_code == 400:
+        return False
     if status_code in RETRYABLE_STATUS_CODES:
         return True
     msg = str(exc).upper()
+    if "400" in msg or "INVALID_ARGUMENT" in msg:
+        return False
     return any(
         token in msg
         for token in ("429", "500", "503", "UNAVAILABLE", "RESOURCE_EXHAUSTED", "TIMEOUT")
@@ -86,7 +90,9 @@ class ResilientGeminiLlm(BaseLlm):
                     errors.append(err_info)
                     logger.warning("Falha na chamada ao modelo: %s", err_info)
 
-                    if not _is_retryable_error(exc) or attempt >= self.max_attempts_per_model:
+                    if not _is_retryable_error(exc):
+                        raise
+                    if attempt >= self.max_attempts_per_model:
                         break
 
                     delay = self.initial_delay_seconds * (self.backoff_factor ** (attempt - 1))

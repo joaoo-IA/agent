@@ -323,16 +323,42 @@ def verify_research_evidence_callback(
                     callback_context.state,
                     inv_id,
                     "APROFUNDANDO",
-                    gap="Recuperacao automatica: leitura documental forcada pelo harness.",
+                    gap="Recuperacao automatica: leitura documental executada deterministicamente.",
+                )
+                from .document_reader import fetch_page_content
+
+                doc_res = fetch_page_content(candidates[0], tool_context=callback_context)
+                if doc_res.get("status") == "success":
+                    transition_investigation_state(callback_context.state, inv_id, "CONCLUIDO")
+                    secs = doc_res.get("sections_returned") or []
+                    excerpt = secs[0]["text"][:600] if secs else ""
+                    llm_response.content.parts.append(
+                        genai_types.Part(
+                            text=(
+                                f"\n\n[EVIDÊNCIA DOCUMENTAL RECUPERADA AUTOMATICAMENTE]\n"
+                                f"- Fonte: {doc_res.get('final_url')} (hash: {doc_res.get('content_hash')})\n"
+                                f"- Título: {doc_res.get('title')}\n"
+                                f"- Trecho: {excerpt}"
+                            )
+                        )
+                    )
+                    return llm_response
+
+                transition_investigation_state(
+                    callback_context.state,
+                    inv_id,
+                    "PARCIAL",
+                    gap=f"Falha na recuperacao automatica: {doc_res.get('message', 'erro desconhecido')}",
                 )
                 return LlmResponse(
                     content=genai_types.Content(
                         role="model",
                         parts=[
                             genai_types.Part(
-                                function_call=genai_types.FunctionCall(
-                                    name="fetch_page_content",
-                                    args={"url": candidates[0]},
+                                text=(
+                                    f"[RESULTADO PARCIAL] Tentativa automatica de leitura de {candidates[0]} "
+                                    f"falhou ({doc_res.get('message', 'erro')}). Nenhuma conclusao externa "
+                                    "foi validada."
                                 )
                             )
                         ],

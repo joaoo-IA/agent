@@ -72,17 +72,43 @@ def test_3_gap_recovery_to_blocked_and_honest_partial() -> None:
         content=genai_types.Content(role="model", parts=[genai_types.Part(text="Conclusao sem leitura.")])
     )
 
-    b1 = verify_research_evidence_callback(ctx, resp)
-    assert b1 is not None
-    assert b1.content.parts[0].function_call is not None
-    assert b1.content.parts[0].function_call.name == "fetch_page_content"
-    assert b1.content.parts[0].function_call.args["url"] == "https://example.com/ref"
-    assert ctx.state["investigation_state"]["status"] == "APROFUNDANDO"
+    from unittest.mock import MagicMock, patch
 
-    b2 = verify_research_evidence_callback(ctx, resp)
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.url = "https://example.com/ref"
+    fake_resp.headers = {"content-type": "text/html"}
+    fake_resp.text = "<html><head><title>Ref</title></head><body><p>Conteudo real recuperado.</p></body></html>"
+
+    with patch("alpha_design_agent.tools.document_reader.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.get.return_value = fake_resp
+        b1 = verify_research_evidence_callback(ctx, resp)
+    assert b1 is not None
+    # Nao deve emitir function_call sintetico sem thought_signature
+    assert all(getattr(p, "function_call", None) is None for p in b1.content.parts)
+    assert "EVIDÊNCIA DOCUMENTAL RECUPERADA AUTOMATICAMENTE" in b1.content.parts[-1].text
+    assert ctx.state["investigation_state"]["status"] == "CONCLUIDO"
+
+    # Sem candidatos lidos e com orcamento esgotado, bloqueia
+    ctx2 = Ctx("inv-rec-2")
+    auto_register_search_results([{"title": "Ref2", "url": "https://example.com/ref2"}], ctx2)
+    ctx2.state["investigation_state"] = {
+        "invocation_id": "inv-rec-2",
+        "status": "APROFUNDANDO",
+        "objective": "",
+        "hypotheses": [],
+        "evidences": [],
+        "gaps": [],
+        "contradictions": [],
+        "operations_count": 1,
+        "recovery_attempts": 1,
+        "project_inspected": False,
+        "sources_investigated": 0,
+    }
+    b2 = verify_research_evidence_callback(ctx2, resp)
     assert b2 is not None
     assert "BLOQUEIO DE PESQUISA INCOMPLETA" in b2.content.parts[0].text
-    assert ctx.state["investigation_state"]["status"] == "BLOQUEADO"
+    assert ctx2.state["investigation_state"]["status"] == "BLOQUEADO"
 
     resp_partial = LlmResponse(
         content=genai_types.Content(
@@ -90,8 +116,18 @@ def test_3_gap_recovery_to_blocked_and_honest_partial() -> None:
             parts=[genai_types.Part(text="Entrega parcial: nao foi possivel acessar a pagina.")],
         )
     )
-    assert verify_research_evidence_callback(ctx, resp_partial) is None
-    assert ctx.state["investigation_state"]["status"] == "PARCIAL"
+    assert verify_research_evidence_callback(ctx2, resp_partial) is None
+    assert ctx2.state["investigation_state"]["status"] == "PARCIAL"
+
+
+def test_5_http_400_does_not_retry_or_fallback() -> None:
+    """Erro 400 INVALID_ARGUMENT nao deve disparar retry nem fallback para outro modelo."""
+    from alpha_design_agent.resilience import _is_retryable_error
+
+    class Err400(Exception):
+        code = 400
+
+    assert _is_retryable_error(Err400("400 INVALID_ARGUMENT: missing thought_signature")) is False
 
 
 def test_4_comparative_sufficiency_requires_two_sources() -> None:
