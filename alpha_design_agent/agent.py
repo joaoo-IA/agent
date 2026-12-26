@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from typing import AsyncGenerator
+
+from google.adk.agents.base_agent import BaseAgent
+from google.adk.agents.invocation_context import InvocationContext
 from google.adk.agents.llm_agent import Agent
+from google.adk.events.event import Event
 
 from .config import resolve_model
 from .tools import (
@@ -10,6 +15,7 @@ from .tools import (
     apply_tool_profile_callback,
     fetch_page_content,
     inject_pending_images_callback,
+    inject_recovered_evidence_callback,
     inject_skill_context_callback,
     inspect_page_with_playwright,
     inspect_project_stack,
@@ -25,6 +31,7 @@ from .tools import (
     search_web_references,
     start_local_preview,
     stop_local_preview,
+    verify_delivery_claims_callback,
     verify_research_evidence_callback,
     verify_visual_evidence_callback,
     write_frontend_file,
@@ -85,23 +92,27 @@ def get_uiux_audit_checklist(focus_area: str = "visual") -> dict[str, object]:
 
 
 def _before_model_pipeline(callback_context, llm_request):
-    """Encadeia perfil de ferramentas, injecao de skill e injecao de screenshots."""
+    """Encadeia perfil de ferramentas, injecao de skill, evidencia recuperada e screenshots."""
     apply_tool_profile_callback(llm_request)
     inject_skill_context_callback(callback_context, llm_request)
+    inject_recovered_evidence_callback(callback_context, llm_request)
     return inject_pending_images_callback(callback_context, llm_request)
 
 
 def _after_model_pipeline(callback_context, llm_response):
-    """Encadeia validacao visual e rastreabilidade de pesquisa."""
+    """Encadeia validacao visual, rastreabilidade de pesquisa e verificador de entrega."""
     blocked = verify_visual_evidence_callback(callback_context, llm_response)
     if blocked is not None:
         return blocked
-    return verify_research_evidence_callback(callback_context, llm_response)
+    blocked_research = verify_research_evidence_callback(callback_context, llm_response)
+    if blocked_research is not None:
+        return blocked_research
+    return verify_delivery_claims_callback(callback_context, llm_response)
 
 
-root_agent = Agent(
+llm_agent = Agent(
     model=resolve_model(),
-    name="alpha_design_agent",
+    name="alpha_design_llm",
     description=(
         "Agente especialista em frontend, UI/UX e direcao de design digital "
         "com pesquisa web real, navegacao Playwright, analise visual e recuperacao automatica."
@@ -142,4 +153,43 @@ root_agent = Agent(
         start_local_preview,
         stop_local_preview,
     ],
+)
+
+
+class AlphaOrchestratorAgent(BaseAgent):
+    """Orquestrador ADK nativo que garante continuacao real apos recuperacao de evidencia."""
+
+    inner_agent: Agent
+
+    @property
+    def model(self):
+        return self.inner_agent.model
+
+    @property
+    def tools(self):
+        return self.inner_agent.tools
+
+    @property
+    def before_model_callback(self):
+        return self.inner_agent.before_model_callback
+
+    @property
+    def after_model_callback(self):
+        return self.inner_agent.after_model_callback
+
+    async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
+        async for event in self.inner_agent.run_async(ctx):
+            if not ctx.session.state.get("pending_recovered_evidence"):
+                yield event
+
+        if ctx.session.state.get("pending_recovered_evidence"):
+            async for event in self.inner_agent.run_async(ctx):
+                yield event
+
+
+root_agent = AlphaOrchestratorAgent(
+    name="alpha_design_agent",
+    description=llm_agent.description,
+    inner_agent=llm_agent,
+    sub_agents=[llm_agent],
 )

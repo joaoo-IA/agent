@@ -17,6 +17,7 @@ from .research_registry import (
     consume_session_quota,
     is_safe_public_url,
 )
+from .runtime_guardrails import record_playwright_validation
 
 logger = logging.getLogger("alpha_design_agent.playwright")
 
@@ -98,10 +99,15 @@ async def inspect_page_with_playwright(
             page.set_default_timeout(timeout_ms)
             page_errors: list[str] = []
             console_errors: list[str] = []
+            failed_resources: list[str] = []
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on(
+                "response",
+                lambda r: failed_resources.append(f"{r.status} {r.url}") if r.status >= 400 else None,
             )
 
             async def _ssrf_route_guard(route: Any) -> None:
@@ -131,6 +137,16 @@ async def inspect_page_with_playwright(
                     linksCount: document.querySelectorAll('a').length,
                     bodyTextLength: (document.body?.innerText || '').trim().length,
                     visibleElements: document.body ? Array.from(document.body.children).filter(el => el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE').length : 0,
+                    overflowHiddenMasking: (() => {
+                        const csHtml = getComputedStyle(document.documentElement).overflowX;
+                        const csBody = document.body ? getComputedStyle(document.body).overflowX : 'visible';
+                        if (csHtml !== 'hidden' && csBody !== 'hidden') return false;
+                        return Array.from(document.body?.children || []).some(el => el.getBoundingClientRect().right > window.innerWidth + 1);
+                    })(),
+                    unappliedTailwind: (() => {
+                        const hiddenEl = document.querySelector('.hidden');
+                        return hiddenEl ? getComputedStyle(hiddenEl).display !== 'none' : false;
+                    })(),
                     bodyTextPreview: (document.body?.innerText || '').slice(0, 1200)
                 })"""
             )
@@ -151,6 +167,12 @@ async def inspect_page_with_playwright(
                 render_issues.append(f"{len(page_errors)} erro(s) JS (pageerror)")
             if metrics["bodyTextLength"] == 0 and metrics["visibleElements"] == 0:
                 render_issues.append("Pagina em branco (sem texto e sem elementos visiveis no body)")
+            if metrics.get("overflowHiddenMasking"):
+                render_issues.append("overflow-x: hidden mascarando conteudo cortado")
+            if metrics.get("unappliedTailwind"):
+                render_issues.append("Classe utilitaria .hidden nao aplicada (CSS/Tailwind ausente)")
+            if failed_resources:
+                render_issues.append(f"{len(failed_resources)} recurso(s) falharam (>=400)")
             render_healthy = len(render_issues) == 0
 
             if take_screenshot:
@@ -163,6 +185,7 @@ async def inspect_page_with_playwright(
                     render_healthy = False
 
             auto_register_page_access(final_url, vp_key, screenshot_path, render_healthy, tool_context)
+            record_playwright_validation(tool_context, render_healthy, render_issues)
 
             return {
                 "status": "success" if render_healthy else "render_error",

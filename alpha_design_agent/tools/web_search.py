@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 from ddgs import DDGS
@@ -31,11 +31,18 @@ def reset_search_state() -> None:
 
 
 def _normalize_url(url: str) -> str:
-    """Normaliza URLs relativas retornadas ocasionalmente por buscadores."""
+    """Normaliza URLs relativas e extrai destino real de redirects /l/?uddg= do DuckDuckGo."""
     if url.startswith("//"):
-        return f"https:{url}"
-    if url.startswith("/"):
-        return f"https://duckduckgo.com{url}"
+        url = f"https:{url}"
+    elif url.startswith("/"):
+        url = f"https://duckduckgo.com{url}"
+    parsed = urlparse(url)
+    if "duckduckgo.com" in parsed.netloc.lower() and (
+        parsed.path.startswith("/l/") or parsed.path.startswith("/go/")
+    ):
+        uddg = parse_qs(parsed.query).get("uddg")
+        if uddg and uddg[0]:
+            return unquote(uddg[0])
     return url
 
 
@@ -44,10 +51,11 @@ def _validate_url(url: str, timeout: float = 4.0) -> bool:
     safe, _ = is_safe_public_url(url, allow_local_preview=False)
     if not safe:
         return False
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AlphaDesignAgent/1.0"}
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
             resp = client.head(url)
-            if resp.status_code == 405:
+            if resp.status_code in (403, 405):
                 resp = client.get(url)
             final_safe, _ = is_safe_public_url(str(resp.url), allow_local_preview=False)
             return final_safe and resp.status_code < 400

@@ -27,6 +27,7 @@ RESEARCH_BUDGET_MAX_QUERIES = 2
 RESEARCH_BUDGET_MAX_REFS = 3
 RESEARCH_STATE_KEY = "research_references"
 RESEARCH_REQUIRED_KEY = "research_required_invocation"
+PENDING_EVIDENCE_KEY = "pending_recovered_evidence"
 
 VALID_STATES = {
     "found_in_search",
@@ -250,6 +251,35 @@ def auto_register_document_access(
     )
 
 
+def inject_recovered_evidence_callback(
+    callback_context: CallbackContext, llm_request: Any
+) -> None:
+    """Injeta evidencia recuperada no LlmRequest para o modelo interpretar antes de concluir."""
+    pending = callback_context.state.get(PENDING_EVIDENCE_KEY)
+    if not isinstance(pending, dict):
+        return
+    inv_id = str(getattr(callback_context, "invocation_id", None) or "default")
+    if pending.get("invocation_id") != inv_id:
+        return
+    callback_context.state[PENDING_EVIDENCE_KEY] = None
+    llm_request.contents.append(
+        genai_types.Content(
+            role="user",
+            parts=[
+                genai_types.Part(
+                    text=(
+                        "[SISTEMA - EVIDÊNCIA DOCUMENTAL RECUPERADA PARA INTERPRETAÇÃO]\n"
+                        f"Fonte: {pending.get('url')} (hash: {pending.get('content_hash')})\n"
+                        f"Título: {pending.get('title')}\n"
+                        f"Trecho:\n{pending.get('excerpt')}\n\n"
+                        "Interprete esta evidência e conclua sua resposta fundamentada."
+                    )
+                )
+            ],
+        )
+    )
+
+
 def mark_visual_analyzed_by_screenshots(
     screenshot_paths: list[str],
     state: dict[str, Any],
@@ -327,28 +357,40 @@ def verify_research_evidence_callback(
                 )
                 from .document_reader import fetch_page_content
 
-                doc_res = fetch_page_content(candidates[0], tool_context=callback_context)
-                if doc_res.get("status") == "success":
-                    transition_investigation_state(callback_context.state, inv_id, "CONCLUIDO")
-                    secs = doc_res.get("sections_returned") or []
-                    excerpt = secs[0]["text"][:600] if secs else ""
-                    llm_response.content.parts.append(
-                        genai_types.Part(
-                            text=(
-                                f"\n\n[EVIDÊNCIA DOCUMENTAL RECUPERADA AUTOMATICAMENTE]\n"
-                                f"- Fonte: {doc_res.get('final_url')} (hash: {doc_res.get('content_hash')})\n"
-                                f"- Título: {doc_res.get('title')}\n"
-                                f"- Trecho: {excerpt}"
+                last_err = "erro desconhecido"
+                for cand_url in candidates[:2]:
+                    doc_res = fetch_page_content(cand_url, tool_context=callback_context)
+                    if doc_res.get("status") == "success":
+                        secs = doc_res.get("sections_returned") or []
+                        excerpt = secs[0]["text"][:1200] if secs else ""
+                        callback_context.state[PENDING_EVIDENCE_KEY] = {
+                            "invocation_id": inv_id,
+                            "url": doc_res.get("final_url"),
+                            "title": doc_res.get("title"),
+                            "content_hash": doc_res.get("content_hash"),
+                            "excerpt": excerpt,
+                        }
+                        transition_investigation_state(callback_context.state, inv_id, "VERIFICANDO")
+                        return LlmResponse(
+                            content=genai_types.Content(
+                                role="model",
+                                parts=[
+                                    genai_types.Part(
+                                        text=(
+                                            f"[SISTEMA - CONTINUACAO INVESTIGATIVA] Evidencia de "
+                                            f"{doc_res.get('final_url')} recuperada; encaminhando ao modelo para interpretacao."
+                                        )
+                                    )
+                                ],
                             )
                         )
-                    )
-                    return llm_response
+                    last_err = doc_res.get("message", "erro")
 
                 transition_investigation_state(
                     callback_context.state,
                     inv_id,
                     "PARCIAL",
-                    gap=f"Falha na recuperacao automatica: {doc_res.get('message', 'erro desconhecido')}",
+                    gap=f"Falha na recuperacao automatica: {last_err}",
                 )
                 return LlmResponse(
                     content=genai_types.Content(
@@ -356,9 +398,8 @@ def verify_research_evidence_callback(
                         parts=[
                             genai_types.Part(
                                 text=(
-                                    f"[RESULTADO PARCIAL] Tentativa automatica de leitura de {candidates[0]} "
-                                    f"falhou ({doc_res.get('message', 'erro')}). Nenhuma conclusao externa "
-                                    "foi validada."
+                                    f"[RESULTADO PARCIAL] Tentativa automatica de leitura falhou "
+                                    f"({last_err}). Nenhuma conclusao externa foi validada."
                                 )
                             )
                         ],

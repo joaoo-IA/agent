@@ -86,8 +86,8 @@ def test_3_gap_recovery_to_blocked_and_honest_partial() -> None:
     assert b1 is not None
     # Nao deve emitir function_call sintetico sem thought_signature
     assert all(getattr(p, "function_call", None) is None for p in b1.content.parts)
-    assert "EVIDÊNCIA DOCUMENTAL RECUPERADA AUTOMATICAMENTE" in b1.content.parts[-1].text
-    assert ctx.state["investigation_state"]["status"] == "CONCLUIDO"
+    assert "CONTINUACAO INVESTIGATIVA" in b1.content.parts[-1].text
+    assert ctx.state["investigation_state"]["status"] == "VERIFICANDO"
 
     # Sem candidatos lidos e com orcamento esgotado, bloqueia
     ctx2 = Ctx("inv-rec-2")

@@ -8,6 +8,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from .project_write import _get_write_root
+from .runtime_guardrails import check_static_frontend_compatibility
 
 ALLOWED_PORT_MIN = 8100
 ALLOWED_PORT_MAX = 8199
@@ -48,6 +49,15 @@ def start_local_preview(port: int = 8120) -> dict[str, Any]:
         root = _get_write_root()
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
+
+    compat = check_static_frontend_compatibility(root)
+    if not compat["compatible"]:
+        return {
+            "status": "error",
+            "error_code": "incompatible_static_build",
+            "message": "Projeto incompativel com preview estatico: " + " | ".join(compat["issues"]),
+            "issues": compat["issues"],
+        }
 
     handler = functools.partial(_QuietHandler, directory=str(root))
     try:

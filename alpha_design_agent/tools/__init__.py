@@ -23,9 +23,15 @@ from .project_write import (
     write_frontend_file,
 )
 from .research_registry import (
+    PENDING_EVIDENCE_KEY,
+    inject_recovered_evidence_callback,
     is_safe_public_url,
     record_research_reference,
     verify_research_evidence_callback,
+)
+from .runtime_guardrails import (
+    check_static_frontend_compatibility,
+    verify_delivery_claims_callback,
 )
 from .skills_loader import (
     apply_tool_profile_callback,
@@ -44,8 +50,10 @@ from .web_search import reset_search_state, search_web_references
 __all__ = [
     "analyze_screenshot",
     "apply_tool_profile_callback",
+    "check_static_frontend_compatibility",
     "fetch_page_content",
     "inject_pending_images_callback",
+    "inject_recovered_evidence_callback",
     "inject_skill_context_callback",
     "inspect_page_with_playwright",
     "inspect_project_stack",
@@ -68,6 +76,7 @@ __all__ = [
     "search_web_references",
     "start_local_preview",
     "stop_local_preview",
+    "verify_delivery_claims_callback",
     "verify_research_evidence_callback",
     "verify_visual_evidence_callback",
     "write_frontend_file",

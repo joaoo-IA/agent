@@ -7,7 +7,9 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
+
+from google.adk.tools.tool_context import ToolContext
 
 logger = logging.getLogger("alpha_design_agent.project_access")
 
@@ -136,9 +138,14 @@ def _is_blocked_name(name: str, is_dir: bool) -> bool:
     return False
 
 
-def _get_workspace_root() -> tuple[Path | None, dict[str, Any] | None]:
-    """Obtem e valida o diretorio raiz autorizado via ALPHA_WORKSPACE_ROOT."""
-    raw_root = os.getenv("ALPHA_WORKSPACE_ROOT", "").strip()
+def _get_workspace_root(tool_context: Optional[ToolContext] = None) -> tuple[Path | None, dict[str, Any] | None]:
+    """Obtem e valida o diretorio raiz autorizado (prioriza active_project_context da sessao)."""
+    active_write_root = ""
+    if tool_context is not None and hasattr(tool_context, "state"):
+        ctx = tool_context.state.get("active_project_context")
+        if isinstance(ctx, dict):
+            active_write_root = str(ctx.get("write_root") or "").strip()
+    raw_root = active_write_root or os.getenv("ALPHA_WORKSPACE_ROOT", "").strip()
     if not raw_root:
         return None, {
             "status": "error",
