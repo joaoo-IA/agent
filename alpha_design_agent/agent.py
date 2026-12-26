@@ -31,6 +31,7 @@ from .tools import (
     search_web_references,
     start_local_preview,
     stop_local_preview,
+    verify_delivery_claims_callback,
     verify_research_evidence_callback,
     verify_visual_evidence_callback,
     write_frontend_file,
@@ -99,11 +100,14 @@ def _before_model_pipeline(callback_context, llm_request):
 
 
 def _after_model_pipeline(callback_context, llm_response):
-    """Encadeia validacao visual e rastreabilidade de pesquisa."""
+    """Encadeia validacao visual, rastreabilidade de pesquisa e verificador de entrega."""
     blocked = verify_visual_evidence_callback(callback_context, llm_response)
     if blocked is not None:
         return blocked
-    return verify_research_evidence_callback(callback_context, llm_response)
+    blocked_research = verify_research_evidence_callback(callback_context, llm_response)
+    if blocked_research is not None:
+        return blocked_research
+    return verify_delivery_claims_callback(callback_context, llm_response)
 
 
 llm_agent = Agent(
