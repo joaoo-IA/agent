@@ -17,6 +17,7 @@ from .research_registry import (
     consume_session_quota,
     is_safe_public_url,
 )
+from .runtime_guardrails import record_playwright_validation
 
 logger = logging.getLogger("alpha_design_agent.playwright")
 
@@ -142,6 +143,10 @@ async def inspect_page_with_playwright(
                         if (csHtml !== 'hidden' && csBody !== 'hidden') return false;
                         return Array.from(document.body?.children || []).some(el => el.getBoundingClientRect().right > window.innerWidth + 1);
                     })(),
+                    unappliedTailwind: (() => {
+                        const hiddenEl = document.querySelector('.hidden');
+                        return hiddenEl ? getComputedStyle(hiddenEl).display !== 'none' : false;
+                    })(),
                     bodyTextPreview: (document.body?.innerText || '').slice(0, 1200)
                 })"""
             )
@@ -164,6 +169,8 @@ async def inspect_page_with_playwright(
                 render_issues.append("Pagina em branco (sem texto e sem elementos visiveis no body)")
             if metrics.get("overflowHiddenMasking"):
                 render_issues.append("overflow-x: hidden mascarando conteudo cortado")
+            if metrics.get("unappliedTailwind"):
+                render_issues.append("Classe utilitaria .hidden nao aplicada (CSS/Tailwind ausente)")
             if failed_resources:
                 render_issues.append(f"{len(failed_resources)} recurso(s) falharam (>=400)")
             render_healthy = len(render_issues) == 0
@@ -178,6 +185,7 @@ async def inspect_page_with_playwright(
                     render_healthy = False
 
             auto_register_page_access(final_url, vp_key, screenshot_path, render_healthy, tool_context)
+            record_playwright_validation(tool_context, render_healthy, render_issues)
 
             return {
                 "status": "success" if render_healthy else "render_error",

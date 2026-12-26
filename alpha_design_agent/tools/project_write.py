@@ -115,6 +115,10 @@ def write_frontend_file(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
 
+    from .runtime_guardrails import record_write_operation
+
+    record_write_operation(tool_context, str(root), rel_key)
+
     diff_lines = list(
         difflib.unified_diff(
             (old_text or "").splitlines(),
