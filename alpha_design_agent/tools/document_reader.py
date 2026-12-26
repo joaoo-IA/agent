@@ -177,8 +177,12 @@ def fetch_page_content(
             }
 
         try:
-            with httpx.Client(timeout=12.0, follow_redirects=True) as client:
-                resp = client.get(url, headers={"User-Agent": "AlphaDesignAgent/1.0"})
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AlphaDesignAgent/1.0",
+                "Accept": "text/html,text/markdown,text/plain;q=0.9,*/*;q=0.8",
+            }
+            with httpx.Client(timeout=12.0, follow_redirects=True, headers=headers) as client:
+                resp = client.get(url)
         except Exception as exc:
             auto_register_document_access(url, url, "", 0, False, True, f"network_error: {exc}", tool_context)
             return {"status": "error", "error_type": "network_error", "message": f"Falha ao acessar URL: {exc}"}

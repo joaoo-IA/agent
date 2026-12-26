@@ -327,28 +327,31 @@ def verify_research_evidence_callback(
                 )
                 from .document_reader import fetch_page_content
 
-                doc_res = fetch_page_content(candidates[0], tool_context=callback_context)
-                if doc_res.get("status") == "success":
-                    transition_investigation_state(callback_context.state, inv_id, "CONCLUIDO")
-                    secs = doc_res.get("sections_returned") or []
-                    excerpt = secs[0]["text"][:600] if secs else ""
-                    llm_response.content.parts.append(
-                        genai_types.Part(
-                            text=(
-                                f"\n\n[EVIDÊNCIA DOCUMENTAL RECUPERADA AUTOMATICAMENTE]\n"
-                                f"- Fonte: {doc_res.get('final_url')} (hash: {doc_res.get('content_hash')})\n"
-                                f"- Título: {doc_res.get('title')}\n"
-                                f"- Trecho: {excerpt}"
+                last_err = "erro desconhecido"
+                for cand_url in candidates[:2]:
+                    doc_res = fetch_page_content(cand_url, tool_context=callback_context)
+                    if doc_res.get("status") == "success":
+                        transition_investigation_state(callback_context.state, inv_id, "CONCLUIDO")
+                        secs = doc_res.get("sections_returned") or []
+                        excerpt = secs[0]["text"][:600] if secs else ""
+                        llm_response.content.parts.append(
+                            genai_types.Part(
+                                text=(
+                                    f"\n\n[EVIDÊNCIA DOCUMENTAL RECUPERADA AUTOMATICAMENTE]\n"
+                                    f"- Fonte: {doc_res.get('final_url')} (hash: {doc_res.get('content_hash')})\n"
+                                    f"- Título: {doc_res.get('title')}\n"
+                                    f"- Trecho: {excerpt}"
+                                )
                             )
                         )
-                    )
-                    return llm_response
+                        return llm_response
+                    last_err = doc_res.get("message", "erro")
 
                 transition_investigation_state(
                     callback_context.state,
                     inv_id,
                     "PARCIAL",
-                    gap=f"Falha na recuperacao automatica: {doc_res.get('message', 'erro desconhecido')}",
+                    gap=f"Falha na recuperacao automatica: {last_err}",
                 )
                 return LlmResponse(
                     content=genai_types.Content(
@@ -356,9 +359,8 @@ def verify_research_evidence_callback(
                         parts=[
                             genai_types.Part(
                                 text=(
-                                    f"[RESULTADO PARCIAL] Tentativa automatica de leitura de {candidates[0]} "
-                                    f"falhou ({doc_res.get('message', 'erro')}). Nenhuma conclusao externa "
-                                    "foi validada."
+                                    f"[RESULTADO PARCIAL] Tentativa automatica de leitura falhou "
+                                    f"({last_err}). Nenhuma conclusao externa foi validada."
                                 )
                             )
                         ],
