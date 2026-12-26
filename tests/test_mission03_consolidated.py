@@ -54,8 +54,8 @@ def test_2_adaptive_recovery_falls_back_to_second_candidate_on_403() -> None:
 
     assert out is not None
     assert all(getattr(p, "function_call", None) is None for p in out.content.parts)
-    assert "EVIDÊNCIA DOCUMENTAL RECUPERADA AUTOMATICAMENTE" in out.content.parts[-1].text
-    assert "https://example.com/ok-docs" in out.content.parts[-1].text
+    assert "CONTINUACAO INVESTIGATIVA" in out.content.parts[-1].text
+    assert ctx.state["pending_recovered_evidence"]["url"] == "https://example.com/ok-docs"
     assert ctx.state["research_references"]["https://example.com/blocked-403"]["state"] == "access_failed"
     assert ctx.state["research_references"]["https://example.com/ok-docs"]["state"] == "document_extracted"
-    assert ctx.state["investigation_state"]["status"] == "CONCLUIDO"
+    assert ctx.state["investigation_state"]["status"] == "VERIFICANDO"

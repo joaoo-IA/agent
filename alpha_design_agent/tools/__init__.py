@@ -23,6 +23,8 @@ from .project_write import (
     write_frontend_file,
 )
 from .research_registry import (
+    PENDING_EVIDENCE_KEY,
+    inject_recovered_evidence_callback,
     is_safe_public_url,
     record_research_reference,
     verify_research_evidence_callback,
@@ -46,6 +48,7 @@ __all__ = [
     "apply_tool_profile_callback",
     "fetch_page_content",
     "inject_pending_images_callback",
+    "inject_recovered_evidence_callback",
     "inject_skill_context_callback",
     "inspect_page_with_playwright",
     "inspect_project_stack",

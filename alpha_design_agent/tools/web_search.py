@@ -37,7 +37,9 @@ def _normalize_url(url: str) -> str:
     elif url.startswith("/"):
         url = f"https://duckduckgo.com{url}"
     parsed = urlparse(url)
-    if "duckduckgo.com" in parsed.netloc.lower() and parsed.path.startswith("/l/"):
+    if "duckduckgo.com" in parsed.netloc.lower() and (
+        parsed.path.startswith("/l/") or parsed.path.startswith("/go/")
+    ):
         uddg = parse_qs(parsed.query).get("uddg")
         if uddg and uddg[0]:
             return unquote(uddg[0])
