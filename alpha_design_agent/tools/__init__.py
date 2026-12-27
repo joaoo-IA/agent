@@ -30,7 +30,12 @@ from .research_registry import (
     verify_research_evidence_callback,
 )
 from .runtime_guardrails import (
+    ContextContract,
     check_static_frontend_compatibility,
+    compute_project_id,
+    compute_snapshot_hash,
+    get_or_init_project_context,
+    validate_context_contract,
     verify_delivery_claims_callback,
 )
 from .skills_loader import (
@@ -48,10 +53,15 @@ from .vision_analysis import (
 from .web_search import reset_search_state, search_web_references
 
 __all__ = [
+    "ContextContract",
     "analyze_screenshot",
     "apply_tool_profile_callback",
     "check_static_frontend_compatibility",
+    "compute_project_id",
+    "compute_snapshot_hash",
     "fetch_page_content",
+    "get_or_init_project_context",
+    "validate_context_contract",
     "inject_pending_images_callback",
     "inject_recovered_evidence_callback",
     "inject_skill_context_callback",

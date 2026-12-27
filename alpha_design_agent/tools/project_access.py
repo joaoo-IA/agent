@@ -269,19 +269,21 @@ def list_project_structure(
     relative_path: str = ".",
     max_depth: int = 3,
     max_entries: int = 100,
+    tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
     """Lista a estrutura de pastas e arquivos de um projeto frontend autorizado.
 
     Args:
-        relative_path: Caminho relativo dentro de ALPHA_WORKSPACE_ROOT (padrao '.').
+        relative_path: Caminho relativo dentro do projeto autorizado (padrao '.').
         max_depth: Profundidade maxima de listagem (1 a 6).
         max_entries: Quantidade maxima de itens retornados (1 a 200).
+        tool_context: Contexto opcional do ADK para isolamento por sessao.
     """
     quota_err = _consume_call_quota()
     if quota_err:
         return quota_err
 
-    root, root_err = _get_workspace_root()
+    root, root_err = _get_workspace_root(tool_context)
     if root_err or root is None:
         return root_err or {"status": "error", "message": "Workspace invalido."}
 
@@ -348,19 +350,21 @@ def read_project_file(
     file_path: str,
     start_line: int = 1,
     end_line: int = 200,
+    tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
-    """Le um arquivo de codigo frontend autorizado dentro de ALPHA_WORKSPACE_ROOT.
+    """Le um arquivo de codigo frontend autorizado dentro do projeto ativo.
 
     Args:
         file_path: Caminho relativo do arquivo dentro do projeto autorizado.
         start_line: Linha inicial (1-based).
         end_line: Linha final (1-based, maximo de 300 linhas por chamada).
+        tool_context: Contexto opcional do ADK para isolamento por sessao.
     """
     quota_err = _consume_call_quota()
     if quota_err:
         return quota_err
 
-    root, root_err = _get_workspace_root()
+    root, root_err = _get_workspace_root(tool_context)
     if root_err or root is None:
         return root_err or {"status": "error", "message": "Workspace invalido."}
 
@@ -418,6 +422,7 @@ def search_project_code(
     relative_path: str = ".",
     file_extensions: str = "",
     max_results: int = 30,
+    tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
     """Pesquisa componentes, estilos e referencias dentro do projeto autorizado.
 
@@ -426,6 +431,7 @@ def search_project_code(
         relative_path: Subdiretorio relativo para restringir a busca (padrao '.').
         file_extensions: Extensoes separadas por virgula (ex: '.tsx,.css'). Vazio usa padrao frontend.
         max_results: Maximo de ocorrencias retornadas (1 a 50).
+        tool_context: Contexto opcional do ADK para isolamento por sessao.
     """
     quota_err = _consume_call_quota()
     if quota_err:
@@ -435,7 +441,7 @@ def search_project_code(
     if not clean_query:
         return {"status": "error", "message": "Parametro 'query' nao pode ser vazio."}
 
-    root, root_err = _get_workspace_root()
+    root, root_err = _get_workspace_root(tool_context)
     if root_err or root is None:
         return root_err or {"status": "error", "message": "Workspace invalido."}
 
@@ -534,13 +540,13 @@ def search_project_code(
     }
 
 
-def inspect_project_stack() -> dict[str, Any]:
+def inspect_project_stack(tool_context: Optional[ToolContext] = None) -> dict[str, Any]:
     """Identifica frameworks, dependencias e design systems do projeto autorizado."""
     quota_err = _consume_call_quota()
     if quota_err:
         return quota_err
 
-    root, root_err = _get_workspace_root()
+    root, root_err = _get_workspace_root(tool_context)
     if root_err or root is None:
         return root_err or {"status": "error", "message": "Workspace invalido."}
 
