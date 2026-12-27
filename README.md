@@ -1,5 +1,7 @@
 # Alpha Design Agent
 
+> **Referência central de engenharia:** consulte [`docs/engenharia/ALPHA_GUIA_MESTRE.md`](docs/engenharia/ALPHA_GUIA_MESTRE.md) (GM-01) e os documentos de acompanhamento em `docs/engenharia/`.
+
 Agente autônomo especializado em frontend, UI/UX e direção de design digital, construído com **Python**, **Google ADK**, **Gemini API**, **DuckDuckGo (`ddgs`)** e **Playwright**.
 
 ## Estrutura do Projeto

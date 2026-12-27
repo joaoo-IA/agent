@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import os
 from pathlib import Path
 from typing import Any, Optional
 
 from google.adk.tools.tool_context import ToolContext
+
+from .runtime_guardrails import (
+    ACTIVE_PROJECT_KEY,
+    compute_project_id,
+    get_or_init_project_context,
+    record_rollback_operation,
+    record_write_operation,
+)
 
 ALLOWED_WRITE_EXTENSIONS = {".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".json", ".md"}
 BLOCKED_SEGMENTS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
@@ -16,33 +25,64 @@ MAX_WRITE_BYTES = 100_000
 MAX_WRITE_CALLS_PER_SESSION = 12
 MAX_SELF_CORRECTION_ATTEMPTS = 2
 
-_write_call_count = 0
-_backups: dict[str, dict[str, str | None]] = {}
+_write_call_counts: dict[str, int] = {}
+_backups: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
 _correction_counts: dict[str, int] = {}
+
+
+def _hash_text(text: str | None) -> str:
+    if text is None:
+        return "<missing>"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def reset_write_state() -> None:
     """Reseta contadores e backups em memoria (util em testes)."""
-    global _write_call_count
-    _write_call_count = 0
+    _write_call_counts.clear()
     _backups.clear()
     _correction_counts.clear()
 
 
-def _get_write_root() -> Path:
+def _extract_session_and_inv(tool_context: Optional[ToolContext]) -> tuple[str, str]:
+    if tool_context is None:
+        return "default", "default"
+    inv_id = str(getattr(tool_context, "invocation_id", None) or "default")
+    session = getattr(tool_context, "session", None)
+    sess_id = str(getattr(session, "id", None) or inv_id)
+    return sess_id, inv_id
+
+
+def _get_write_root(tool_context: Optional[ToolContext] = None) -> Path:
+    """Resolve a raiz de escrita usando o ContextContract quando ativo; exige ALPHA_WRITE_ROOT."""
     raw = os.getenv("ALPHA_WRITE_ROOT", "").strip()
     if not raw:
         raise PermissionError(
             "ALPHA_WRITE_ROOT nao configurado. Edicao bloqueada por seguranca."
         )
+
+    if tool_context is not None and hasattr(tool_context, "state"):
+        ctx = tool_context.state.get(ACTIVE_PROJECT_KEY)
+        if isinstance(ctx, dict) and ctx.get("write_root"):
+            perms = ctx.get("permissions") or {}
+            if isinstance(perms, dict) and perms.get("write") is False:
+                raise PermissionError(
+                    "Permissao de escrita negada pelo ContextContract do projeto ativo."
+                )
+            root = Path(ctx["write_root"]).resolve()
+            if not root.is_dir():
+                raise FileNotFoundError(f"write_root do contrato invalido: '{root}'.")
+            return root
+
     root = Path(raw).resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"ALPHA_WRITE_ROOT invalido: '{root}'.")
     return root
 
 
-def _validate_write_target(rel_path: str) -> tuple[Path, Path]:
-    root = _get_write_root()
+def _validate_write_target(
+    rel_path: str, tool_context: Optional[ToolContext] = None
+) -> tuple[Path, Path]:
+    root = _get_write_root(tool_context)
     if not rel_path or Path(rel_path).is_absolute() or ".." in Path(rel_path).parts:
         raise PermissionError(f"Caminho nao permitido para escrita: '{rel_path}'.")
 
@@ -68,23 +108,23 @@ def write_frontend_file(
     is_self_correction: bool = False,
     tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
-    """Cria ou atualiza um arquivo frontend autorizado em ALPHA_WRITE_ROOT com backup e diff.
+    """Cria ou atualiza um arquivo frontend autorizado no projeto ativo com backup e diff.
 
     Args:
-        relative_path: Caminho relativo dentro de ALPHA_WRITE_ROOT.
+        relative_path: Caminho relativo dentro da raiz de escrita autorizada.
         content: Conteudo completo a gravar.
         is_self_correction: True se for tentativa de autocorrecao (limite de 2 por tarefa).
         tool_context: Contexto opcional do ADK.
     """
-    global _write_call_count
-    _write_call_count += 1
-    if _write_call_count > MAX_WRITE_CALLS_PER_SESSION:
+    sess_id, inv_id = _extract_session_and_inv(tool_context)
+    used_writes = _write_call_counts.get(sess_id, 0) + 1
+    if used_writes > MAX_WRITE_CALLS_PER_SESSION:
         return {
             "status": "error",
             "message": f"Limite de {MAX_WRITE_CALLS_PER_SESSION} escritas por sessao atingido.",
         }
+    _write_call_counts[sess_id] = used_writes
 
-    inv_id = str(getattr(tool_context, "invocation_id", None) or "default") if tool_context else "default"
     if is_self_correction:
         used = _correction_counts.get(inv_id, 0) + 1
         if used > MAX_SELF_CORRECTION_ATTEMPTS:
@@ -101,21 +141,40 @@ def write_frontend_file(
         return {"status": "error", "message": f"Conteudo excede limite de {MAX_WRITE_BYTES} bytes."}
 
     try:
-        root, target = _validate_write_target(relative_path)
+        root, target = _validate_write_target(relative_path, tool_context)
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
+    # Inicializa/valida o ContextContract ANTES de gravar no disco (corrige F03)
+    project_id = compute_project_id(root)
+    if tool_context is not None and hasattr(tool_context, "state"):
+        ctx = get_or_init_project_context(
+            tool_context.state,
+            str(root),
+            execution_id=inv_id,
+            session_id=sess_id,
+        )
+        project_id = ctx.get("project_id", project_id)
+
     rel_key = str(target.relative_to(root)).replace("\\", "/")
     old_text: str | None = target.read_text(encoding="utf-8") if target.is_file() else None
+    pre_hash = _hash_text(old_text)
+    post_hash = _hash_text(content)
 
-    task_backups = _backups.setdefault(inv_id, {})
-    if rel_key not in task_backups:
-        task_backups[rel_key] = old_text
+    backup_bucket = _backups.setdefault((project_id, inv_id), {})
+    if rel_key not in backup_bucket:
+        backup_bucket[rel_key] = {
+            "old_text": old_text,
+            "pre_hash": pre_hash,
+            "post_hash": post_hash,
+            "root": str(root),
+            "project_id": project_id,
+        }
+    else:
+        backup_bucket[rel_key]["post_hash"] = post_hash
 
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
-
-    from .runtime_guardrails import record_write_operation
 
     record_write_operation(tool_context, str(root), rel_key)
 
@@ -131,6 +190,7 @@ def write_frontend_file(
     return {
         "status": "success",
         "path": rel_key,
+        "project_id": project_id,
         "created": old_text is None,
         "diff": "\n".join(diff_lines[:80]),
         "self_correction_attempt": _correction_counts.get(inv_id, 0),
@@ -141,46 +201,71 @@ def rollback_frontend_changes(
     relative_path: str = "",
     tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
-    """Reverte alteracoes feitas em ALPHA_WRITE_ROOT na tarefa atual.
+    """Reverte alteracoes feitas no projeto ativo, validando project_id e drift externo.
 
     Args:
         relative_path: Caminho especifico ou vazio para reverter todos os arquivos da tarefa.
         tool_context: Contexto opcional do ADK.
     """
-    inv_id = str(getattr(tool_context, "invocation_id", None) or "default") if tool_context else "default"
-    task_backups = _backups.get(inv_id, {})
-    if not task_backups:
-        return {"status": "error", "message": "Nenhuma alteracao registrada para rollback nesta tarefa."}
-
+    _, inv_id = _extract_session_and_inv(tool_context)
     try:
-        root = _get_write_root()
+        root = _get_write_root(tool_context)
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
-    targets = [relative_path.replace("\\", "/")] if relative_path else list(task_backups.keys())
+    project_id = compute_project_id(root)
+    backup_bucket = _backups.get((project_id, inv_id), {})
+    if not backup_bucket:
+        return {
+            "status": "error",
+            "message": "Nenhuma alteracao registrada para rollback neste projeto/tarefa.",
+        }
+
+    targets = [relative_path.replace("\\", "/")] if relative_path else list(backup_bucket.keys())
     reverted: list[str] = []
 
     for rel_key in targets:
-        if rel_key not in task_backups:
+        if rel_key not in backup_bucket:
             return {"status": "error", "message": f"Sem backup para '{rel_key}' nesta tarefa."}
+        meta = backup_bucket[rel_key]
+        if meta.get("project_id") != project_id or Path(meta.get("root", "")).resolve() != root:
+            return {
+                "status": "error",
+                "error_code": "rollback_root_mismatch",
+                "message": f"Rollback bloqueado: raiz diverge do backup de '{rel_key}'.",
+            }
         target = (root / rel_key).resolve()
         if not target.is_relative_to(root):
             return {"status": "error", "message": f"Caminho invalido para rollback: '{rel_key}'."}
-        original = task_backups.pop(rel_key)
+
+        current_text = target.read_text(encoding="utf-8") if target.is_file() else None
+        if _hash_text(current_text) != meta.get("post_hash"):
+            return {
+                "status": "error",
+                "error_code": "rollback_external_drift",
+                "message": (
+                    f"Rollback bloqueado: '{rel_key}' foi modificado externamente "
+                    "apos a ultima escrita do agente."
+                ),
+            }
+
+        original = meta.get("old_text")
         if original is None:
             if target.exists():
                 target.unlink()
         else:
             target.write_text(original, encoding="utf-8")
+        backup_bucket.pop(rel_key)
         reverted.append(rel_key)
 
-    return {"status": "success", "reverted": reverted}
+    record_rollback_operation(tool_context, str(root), reverted)
+    return {"status": "success", "reverted": reverted, "project_id": project_id}
 
 
-def list_writable_files() -> dict[str, Any]:
-    """Lista arquivos permitidos dentro de ALPHA_WRITE_ROOT."""
+def list_writable_files(tool_context: Optional[ToolContext] = None) -> dict[str, Any]:
+    """Lista arquivos permitidos dentro da raiz de escrita autorizada."""
     try:
-        root = _get_write_root()
+        root = _get_write_root(tool_context)
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
@@ -198,10 +283,12 @@ def list_writable_files() -> dict[str, Any]:
     return {"status": "success", "root": str(root), "files": files}
 
 
-def read_writable_file(relative_path: str) -> dict[str, Any]:
-    """Le um arquivo autorizado dentro de ALPHA_WRITE_ROOT."""
+def read_writable_file(
+    relative_path: str, tool_context: Optional[ToolContext] = None
+) -> dict[str, Any]:
+    """Le um arquivo autorizado dentro da raiz de escrita autorizada."""
     try:
-        root, target = _validate_write_target(relative_path)
+        root, target = _validate_write_target(relative_path, tool_context)
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
 

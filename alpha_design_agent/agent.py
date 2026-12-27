@@ -178,6 +178,22 @@ class AlphaOrchestratorAgent(BaseAgent):
         return self.inner_agent.after_model_callback
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
+        import os
+        from .tools.runtime_guardrails import get_or_init_project_context
+
+        env_write = os.getenv("ALPHA_WRITE_ROOT", "").strip()
+        env_read = os.getenv("ALPHA_WORKSPACE_ROOT", "").strip()
+        if env_write or env_read:
+            sess_id = str(getattr(getattr(ctx, "session", None), "id", None) or "default")
+            inv_id = str(getattr(ctx, "invocation_id", None) or "default")
+            get_or_init_project_context(
+                ctx.session.state,
+                write_root=env_write,
+                read_root="" if env_write else env_read,
+                session_id=sess_id,
+                execution_id=inv_id,
+            )
+
         async for event in self.inner_agent.run_async(ctx):
             if not ctx.session.state.get("pending_recovered_evidence"):
                 yield event
